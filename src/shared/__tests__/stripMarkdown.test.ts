@@ -103,4 +103,20 @@ const x = 1;
     stripMarkdown(evil);
     expect(Date.now() - start).toBeLessThan(500);
   });
+
+  it("handles pathological unclosed tags and links in linear time without ReDoS", () => {
+    const start = Date.now();
+    stripMarkdown("<".repeat(50_000));
+    stripMarkdown("[a](b ".repeat(20_000));
+    expect(Date.now() - start).toBeLessThan(500);
+  });
+
+  it("preserves inline code generics, math asterisks, balanced link parens, and strips ___ rules", () => {
+    expect(stripMarkdown("above\n___\nbelow")).toBe("above below");
+    expect(stripMarkdown("Use `Array<string>` and 3 < 5 && 7 > 2")).toBe(
+      "Use Array<string> and 3 < 5 && 7 > 2",
+    );
+    expect(stripMarkdown("Compute 2 * 3 * 4")).toBe("Compute 2 * 3 * 4");
+    expect(stripMarkdown("[Go](https://en.wikipedia.org/wiki/Go_(game))")).toBe("Go");
+  });
 });

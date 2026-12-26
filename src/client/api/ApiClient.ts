@@ -15,6 +15,8 @@ export interface ApiClientOptions {
   retries?: number;
   /** Base delay in milliseconds between retries using exponential backoff (default: 1000) */
   retryDelay?: number;
+  /** Maximum delay cap in milliseconds including Retry-After headers (default: 30000) */
+  maxRetryDelay?: number;
 }
 
 export interface ApiRequestOptions {
@@ -28,10 +30,12 @@ export interface ApiRequestOptions {
 
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** Join baseUrl and path without producing double slashes. */
+/** Join baseUrl and path without producing double slashes or corrupting absolute/query URLs. */
 function joinUrl(baseUrl: string, path: string): string {
   if (!path) return baseUrl;
+  if (/^https?:\/\//i.test(path)) return path;
   const cleanBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+  if (path.startsWith("?")) return `${cleanBase}${path}`;
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   return `${cleanBase}${cleanPath}`;
 }
@@ -60,18 +64,25 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** Parse Retry-After header (delta-seconds or HTTP-date) into milliseconds. */
-function parseRetryAfterMs(header: string | null): number | null {
+/** Parse Retry-After header (delta-seconds or HTTP-date) into bounded milliseconds. */
+function parseRetryAfterMs(header: string | null, maxDelayMs: number): number | null {
   if (!header) return null;
-  const seconds = Number(header);
+  const trimmed = header.trim();
+  if (!trimmed) return null;
+  const seconds = Number(trimmed);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return seconds * 1000;
+    return Math.min(seconds * 1000, maxDelayMs);
   }
-  const dateMs = Date.parse(header);
+  const dateMs = Date.parse(trimmed);
   if (!Number.isNaN(dateMs)) {
-    return Math.max(0, dateMs - Date.now());
+    return Math.min(Math.max(0, dateMs - Date.now()), maxDelayMs);
   }
   return null;
+}
+
+/** Set a header entry case-insensitively in a map keyed by lowercase header name. */
+function setHeaderEntry(target: Map<string, [string, string]>, name: string, value: string): void {
+  target.set(name.toLowerCase(), [name, value]);
 }
 
 /**
@@ -85,6 +96,7 @@ export class ApiClient {
   private credentials: RequestCredentials;
   private retries: number;
   private retryDelay: number;
+  private maxRetryDelay: number;
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? "/api";
@@ -97,22 +109,38 @@ export class ApiClient {
     this.credentials = options.credentials ?? "include";
     this.retries = Math.max(0, options.retries ?? 0);
     this.retryDelay = Math.max(0, options.retryDelay ?? 1000);
+    this.maxRetryDelay = Math.max(1000, options.maxRetryDelay ?? 30_000);
   }
 
-  /** Build request headers without mutating caller objects. */
+  /** Build request headers case-insensitively without mutating caller objects. */
   private buildHeaders(
     contentType?: string,
     extraHeaders?: Record<string, string>,
+    omitContentType = false,
   ): Record<string, string> {
-    const headers: Record<string, string> = { ...this.getAuthHeaders() };
-    if (contentType) headers["Content-Type"] = contentType;
+    const entries = new Map<string, [string, string]>();
+    for (const [k, v] of Object.entries(this.getAuthHeaders())) {
+      setHeaderEntry(entries, k, v);
+    }
+    if (contentType) {
+      setHeaderEntry(entries, "Content-Type", contentType);
+    }
     if (extraHeaders) {
-      Object.assign(headers, extraHeaders);
+      for (const [k, v] of Object.entries(extraHeaders)) {
+        setHeaderEntry(entries, k, v);
+      }
+    }
+    // Never send a caller Content-Type on FormData uploads so the browser sets the boundary
+    if (omitContentType) {
+      entries.delete("content-type");
     }
     // Case-insensitive Accept default to encourage JSON error payloads
-    const hasAccept = Object.keys(headers).some((k) => k.toLowerCase() === "accept");
-    if (!hasAccept) {
-      headers.Accept = "application/json";
+    if (!entries.has("accept")) {
+      setHeaderEntry(entries, "Accept", "application/json");
+    }
+    const headers: Record<string, string> = {};
+    for (const [originalName, value] of entries.values()) {
+      headers[originalName] = value;
     }
     return headers;
   }
@@ -129,7 +157,14 @@ export class ApiClient {
       if (!text.trim()) {
         return undefined as T;
       }
-      return JSON.parse(text) as T;
+      try {
+        return JSON.parse(text) as T;
+      } catch (err) {
+        // Wrap non-JSON 200 responses (e.g. HTML proxy/SPA fallback) as typed ApiError
+        throw new ApiError("Invalid JSON response from server", res.status, undefined, {
+          cause: err,
+        });
+      }
     }
     return res.json() as Promise<T>;
   }
@@ -137,23 +172,71 @@ export class ApiClient {
   /** Handle non-ok response: fire unauthorized callback if 401, then throw ApiError with details. */
   private async handleError(res: Response, path: string): Promise<never> {
     if (res.status === 401) {
-      this.onUnauthorized(path);
+      try {
+        this.onUnauthorized(path);
+      } catch {
+        // Ensure callback failures never suppress the thrown ApiError
+      }
     }
     const fallback = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
     const { message, details } = await extractResponseError(res, fallback);
     throw new ApiError(message, res.status, details);
   }
 
-  /** Compose an AbortSignal from optional caller signal and timeout. */
-  private createSignal(options?: ApiRequestOptions): AbortSignal | undefined {
-    const signals: AbortSignal[] = [];
-    if (options?.signal) signals.push(options.signal);
-    if (options?.timeout !== undefined && options.timeout > 0) {
-      signals.push(AbortSignal.timeout(options.timeout));
+  /** Compose an AbortSignal from optional caller signal and timeout (with Safari <17.4 fallback). */
+  private createSignal(options?: ApiRequestOptions): {
+    signal?: AbortSignal;
+    cleanup: () => void;
+  } {
+    const callerSignal = options?.signal;
+    const timeout = options?.timeout !== undefined && options.timeout > 0 ? options.timeout : null;
+
+    if (!callerSignal && timeout === null) {
+      return { signal: undefined, cleanup: () => undefined };
     }
-    if (signals.length === 0) return undefined;
-    if (signals.length === 1) return signals[0];
-    return AbortSignal.any(signals);
+    if (callerSignal && timeout === null) {
+      return { signal: callerSignal, cleanup: () => undefined };
+    }
+    if (!callerSignal && timeout !== null && typeof AbortSignal.timeout === "function") {
+      return { signal: AbortSignal.timeout(timeout), cleanup: () => undefined };
+    }
+    if (
+      callerSignal &&
+      timeout !== null &&
+      typeof AbortSignal.any === "function" &&
+      typeof AbortSignal.timeout === "function"
+    ) {
+      return {
+        signal: AbortSignal.any([callerSignal, AbortSignal.timeout(timeout)]),
+        cleanup: () => undefined,
+      };
+    }
+
+    // Fallback composite controller when AbortSignal.any / AbortSignal.timeout is unavailable
+    const controller = new AbortController();
+    const timer =
+      timeout !== null
+        ? setTimeout(() => {
+            controller.abort(new DOMException("Request timed out", "TimeoutError"));
+          }, timeout)
+        : null;
+    const onCallerAbort = () => {
+      controller.abort(callerSignal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        onCallerAbort();
+      } else {
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        if (timer !== null) clearTimeout(timer);
+        callerSignal?.removeEventListener("abort", onCallerAbort);
+      },
+    };
   }
 
   /** Internal fetch wrapper with safe retry logic (idempotent methods only by default). */
@@ -169,43 +252,67 @@ export class ApiClient {
       0,
       requestOptions?.retries ?? (IDEMPOTENT_METHODS.has(method) ? this.retries : 0),
     );
-    const signal = this.createSignal(requestOptions);
+    const { signal, cleanup } = this.createSignal(requestOptions);
 
-    let lastError: unknown;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        const res = await fetch(url, { ...init, signal });
-        // Retry on 5xx errors or 429 Too Many Requests
-        if (!res.ok && (res.status >= 500 || res.status === 429) && attempt < maxRetries) {
-          const retryAfter = parseRetryAfterMs(res.headers.get("retry-after"));
-          const backoff = this.retryDelay * Math.pow(2, attempt);
-          const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
-          await abortableSleep(retryAfter ?? backoff + jitter, signal);
-          continue;
-        }
-        return res;
-      } catch (error) {
-        // Never retry intentionally aborted requests
-        if (isAbortError(error) || signal?.aborted) {
-          throw error;
-        }
-        lastError = error;
-        if (attempt < maxRetries) {
-          const backoff = this.retryDelay * Math.pow(2, attempt);
-          const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
-          await abortableSleep(backoff + jitter, signal);
-          continue;
+    try {
+      let lastError: unknown;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          const res = await fetch(url, { ...init, signal });
+          // Retry on 5xx errors or 429 Too Many Requests
+          if (!res.ok && (res.status >= 500 || res.status === 429) && attempt < maxRetries) {
+            // Guard headers.get for lightweight Response test mocks without a Headers instance
+            const retryAfterHeader =
+              typeof res.headers?.get === "function" ? res.headers.get("retry-after") : null;
+            const retryAfter = parseRetryAfterMs(retryAfterHeader, this.maxRetryDelay);
+            // Release response body before sleeping and retrying to avoid connection leaks
+            await res.body?.cancel().catch(() => undefined);
+            const backoff = Math.min(this.retryDelay * Math.pow(2, attempt), this.maxRetryDelay);
+            const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
+            await abortableSleep(retryAfter ?? backoff + jitter, signal);
+            continue;
+          }
+          return res;
+        } catch (error) {
+          // Never retry intentionally aborted requests
+          if (isAbortError(error) || signal?.aborted) {
+            throw error;
+          }
+          lastError = error;
+          if (attempt < maxRetries) {
+            const backoff = Math.min(this.retryDelay * Math.pow(2, attempt), this.maxRetryDelay);
+            const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
+            await abortableSleep(backoff + jitter, signal);
+            continue;
+          }
         }
       }
+      throw lastError instanceof Error ? lastError : new Error("Request failed");
+    } finally {
+      cleanup();
     }
-    throw lastError instanceof Error ? lastError : new Error("Request failed");
   }
 
-  /** Type guard distinguishing ApiRequestOptions from a plain headers record. */
+  /** Type guard distinguishing ApiRequestOptions from a plain string headers record. */
   private isRequestOptions(
     value: Record<string, string> | ApiRequestOptions,
   ): value is ApiRequestOptions {
-    return "headers" in value || "signal" in value || "timeout" in value || "retries" in value;
+    const candidate = value as Record<string, unknown>;
+    const optionKeys = new Set(["headers", "signal", "timeout", "retries"]);
+    const keys = Object.keys(candidate);
+    if (keys.length === 0) return false;
+    // Plain headers records map every key to a string; ApiRequestOptions only contains known option types
+    if (!keys.every((k) => optionKeys.has(k))) return false;
+    if (
+      "headers" in candidate &&
+      (typeof candidate.headers !== "object" || candidate.headers === null)
+    ) {
+      return false;
+    }
+    if ("timeout" in candidate && typeof candidate.timeout !== "number") return false;
+    if ("retries" in candidate && typeof candidate.retries !== "number") return false;
+    if ("signal" in candidate && typeof candidate.signal !== "object") return false;
+    return true;
   }
 
   /** Normalize backward-compatible Record<string, string> or ApiRequestOptions parameter. */
@@ -302,12 +409,12 @@ export class ApiClient {
   }
 
   async upload<T>(path: string, formData: FormData, options?: ApiRequestOptions): Promise<T> {
-    // No Content-Type header — browser sets multipart boundary automatically
+    // Strip any Content-Type header so browser sets multipart boundary automatically
     const res = await this.fetchWithRetry(
       path,
       {
         method: "POST",
-        headers: this.buildHeaders(undefined, options?.headers),
+        headers: this.buildHeaders(undefined, options?.headers, true),
         credentials: this.credentials,
         body: formData,
       },

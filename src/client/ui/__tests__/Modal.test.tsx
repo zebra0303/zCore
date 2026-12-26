@@ -24,6 +24,8 @@ describe("Modal", () => {
     });
     const closeSpy = vi.fn(function (this: HTMLDialogElement) {
       this.removeAttribute("open");
+      // Simulate real browser native close event on dialog.close()
+      this.dispatchEvent(new Event("close"));
     });
     HTMLDialogElement.prototype.showModal = showModalSpy;
     HTMLDialogElement.prototype.close = closeSpy;
@@ -39,12 +41,14 @@ describe("Modal", () => {
 
     expect(getByText("Strict Modal")).toBeTruthy();
     expect(getByText("Inner content")).toBeTruthy();
+    // StrictMode cleanup calling dialog.close() must NOT spuriously invoke onClose
+    expect(onClose).not.toHaveBeenCalled();
 
     // Clicking inside inner content should NOT trigger backdrop onClose
     fireEvent.click(getByText("Inner content"));
     expect(onClose).not.toHaveBeenCalled();
 
-    // Clicking close button triggers onClose
+    // Clicking close button triggers onClose exactly once
     fireEvent.click(getByText("Close").closest("button")!);
     expect(onClose).toHaveBeenCalledTimes(1);
   });

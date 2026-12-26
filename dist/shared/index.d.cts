@@ -1,6 +1,6 @@
 import { ClassValue } from 'clsx';
 
-/** Merge Tailwind CSS classes with conflict resolution. */
+/** Merge Tailwind CSS classes with conflict resolution across Tailwind v3 and v4 consumers. */
 declare function cn(...inputs: ClassValue[]): string;
 
 /** Generate a time-sortable UUID v7 identifier. */
@@ -21,14 +21,20 @@ declare function createSlug(text: string, fallback?: string): string;
  */
 declare function createUniqueSlug(text: string, existingSlugs: string[], fallback?: string): string;
 
+declare const API_ERROR_BRAND: unique symbol;
 /**
  * Represents an error from an HTTP API response.
  * Used on the client side to carry status code and response details.
  */
 declare class ApiError extends Error {
+    readonly [API_ERROR_BRAND] = true;
     readonly status: number;
     readonly details?: unknown;
-    constructor(message: string, status: number, details?: unknown);
+    constructor(message: string, status: number, details?: unknown, options?: ErrorOptions);
+    /**
+     * Cross-bundle safe type guard for ApiError instances.
+     */
+    static isApiError(error: unknown): error is ApiError;
 }
 
 /**
@@ -76,8 +82,8 @@ declare const isAbortError: (err: unknown) => boolean;
 declare const createMaskedError: (err: unknown, defaultMessage?: string, options?: MaskErrorOptions) => ApiError | Error | DOMException;
 
 /**
- * Regex-based Markdown stripper for generating plain text excerpts.
- * Removes HTML tags, code blocks, images, links, and common Markdown syntax.
+ * Linear-time Markdown stripper for generating plain text excerpts.
+ * Removes HTML tags, code blocks, images, links, and common Markdown syntax safely without ReDoS.
  */
 declare function stripMarkdown(content: string): string;
 
@@ -88,6 +94,7 @@ declare function stripMarkdown(content: string): string;
 declare const obfuscate: (data: string) => string;
 /**
  * Deobfuscates data previously obfuscated with `obfuscate`.
+ * Rejects malformed payloads whose shifted character codes underflow below 0.
  */
 declare const deobfuscate: (obfuscated: string) => string;
 

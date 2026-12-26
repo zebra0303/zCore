@@ -28,15 +28,16 @@ BigStone, zlog, zGo 프로젝트를 위한 다목적 공통 유틸리티 라이�
 
 - **UI 컴포넌트**: `Button`, `Card`, `Input`, `Textarea`, `Badge`, `Modal` (네이티브 `<dialog>` + StrictMode 가드), `ToastContainer`, `Pagination`, `Skeleton`, `ConfirmModal` (포털, 포커스 트랩, Escape 처리), `ErrorBoundary`, `LinkifiedText`, `Checkbox`, `Select`, `ToggleSwitch`, `LazyImage` 등.
 - **상태 관리**: 소비자 애플리케이션이 개별적인 상태 인스턴스를 가질 수 있게 해주는 Zustand 스토어 팩토리 (`createToastStore`, `createConfirmStore`).
-- **커스텀 훅**: 외부 클릭 감지(`useClickOutside`) 등 공통 React 훅.
-- **API 클라이언트**: `credentials`, `retry`, `timeout` 및 일관된 에러 파싱을 지원하는 중앙집중화된 HTTP 클라이언트(`ApiClient`).
+- **커스텀 훅 및 유틸**: 외부 클릭 감지(`useClickOutside`), 참조 카운팅 스크롤 잠금(`lockBodyScroll`).
+- **API 클라이언트**: `credentials`, 대소문자 무관 헤더 병합, `retry`, `timeout` 및 일관된 에러 파싱을 지원하는 HTTP 클라이언트(`ApiClient`).
 
 ### 3. Server (`@zebra/core/server`)
 
 Node.js 환경(Express, Hono 등)에서 사용되는 서버 전용 유틸리티입니다.
 
 - **에러 처리**: 표준화된 HTTP 에러 계층 구조 제공 (`AppError`, `BadRequestError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `ConflictError`, `UnprocessableEntityError`, `TooManyRequestsError`, `InternalServerError`).
-- **보안 및 네트워크**: `resolveJwtSecret` (프로덕션 시크릿 필수 검증 + 개발 환경 임시 키 폴백), `isPrivateOrReservedIp`, `assertSafeUrl`, `safeFetch` (DNS 조회 및 리다이렉트 검증 포함 SSRF 방어).
+- **보안 및 네트워크**: `resolveJwtSecret` (프로덕션 시크릿 필수 검증 + 취약 기본값 차단), `isPrivateOrReservedIp` (128비트 정규화 IPv6 + RFC 6890 CIDR 검증), `assertSafeUrl`, `safeFetch` (DNS 핀닝, 크로스오리진 헤더 제거, 리다이렉트 검증 포함 SSRF 방어).
+- **CORS·Slack·Rate Limit**: `isCorsOriginAllowed` / `parseAllowedOrigins` / `createCorsDelegate` (스킴 검증 + `trustProxy`), `isValidSlackWebhookUrl` / `sendSlackWebhook`, `extractClientIp` / `createMemoryRateLimiter`.
 
 ## 설치
 
@@ -111,7 +112,7 @@ npm run hooks
 
 ### 테스트 커버리지
 
-33개의 테스트 스위트, 226개의 테스트 케이스로 공유 유틸리티, UI 컴포넌트, 에러 바운더리, 스토어, API 클라이언트, JWT 시크릿 검증 및 SSRF 방어 로직을 검증합니다.
+36개의 테스트 스위트, 250개의 테스트 케이스로 공유 유틸리티, UI 컴포넌트, 에러 바운더리, 스토어, API 클라이언트, JWT 시크릿 검증, SSRF 방어, CORS, Slack 웹훅 및 Rate Limiter 로직을 검증합니다.
 
 ## 라이선스
 

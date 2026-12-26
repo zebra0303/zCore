@@ -6,6 +6,10 @@ export interface ErrorBoundaryProps {
   fallback?: ReactNode | ((error: Error, reset: () => void) => ReactNode);
   /** Optional error callback (e.g., logging/telemetry) */
   onError?: (error: Error, info: ErrorInfo) => void;
+  /** Optional callback fired when the boundary resets */
+  onReset?: () => void;
+  /** Automatically reset error state whenever any value in this array changes (e.g. route pathname) */
+  resetKeys?: readonly unknown[];
   /** Localized labels for the default fallback UI */
   title?: string;
   description?: string;
@@ -17,6 +21,16 @@ interface ErrorBoundaryState {
   error: Error | null;
 }
 
+function areResetKeysDifferent(prev?: readonly unknown[], next?: readonly unknown[]): boolean {
+  if (prev === next) return false;
+  if (!prev || !next) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
 /**
  * Reusable React Error Boundary for isolating rendering crashes across applications.
  * Uses semantic theme CSS variables so it adapts automatically to light/dark modes.
@@ -24,24 +38,40 @@ interface ErrorBoundaryState {
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   override state: ErrorBoundaryState = { hasError: false, error: null };
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error };
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    // Normalize non-Error/falsy throws so hasError never falls back into an infinite render loop
+    const message =
+      typeof error === "string" && error
+        ? error
+        : typeof error === "number" || typeof error === "boolean"
+          ? String(error)
+          : "Unknown error";
+    const normalized = error instanceof Error ? error : new Error(message);
+    return { hasError: true, error: normalized };
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     this.props.onError?.(error, info);
   }
 
+  override componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    if (this.state.hasError && areResetKeysDifferent(prevProps.resetKeys, this.props.resetKeys)) {
+      this.handleReset();
+    }
+  }
+
   private handleReset = (): void => {
+    this.props.onReset?.();
     this.setState({ hasError: false, error: null });
   };
 
   override render(): ReactNode {
-    if (this.state.hasError && this.state.error) {
+    if (this.state.hasError) {
+      const error = this.state.error ?? new Error("Unknown error");
       if (typeof this.props.fallback === "function") {
-        return this.props.fallback(this.state.error, this.handleReset);
+        return this.props.fallback(error, this.handleReset);
       }
-      if (this.props.fallback) {
+      if (this.props.fallback !== undefined) {
         return this.props.fallback;
       }
 

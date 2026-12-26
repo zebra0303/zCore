@@ -30,4 +30,9 @@ describe("cn", () => {
   it("merges array inputs", () => {
     expect(cn(["foo", "bar"], "baz")).toBe("foo bar baz");
   });
+
+  it("preserves Tailwind v3 bg-gradient-to-* alongside bg-color utilities", () => {
+    expect(cn("bg-gradient-to-r bg-red-500")).toBe("bg-gradient-to-r bg-red-500");
+    expect(cn("bg-gradient-to-r bg-none")).toBe("bg-none");
+  });
 });

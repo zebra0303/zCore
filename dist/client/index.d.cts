@@ -1,7 +1,5 @@
 import { UseBoundStore, StoreApi } from 'zustand';
-import * as React$1 from 'react';
-import React__default, { RefObject, Component, ReactNode, ErrorInfo } from 'react';
-import * as react_jsx_runtime from 'react/jsx-runtime';
+import React, { RefObject, Component, ReactNode, ErrorInfo } from 'react';
 
 type ToastType = "success" | "error" | "info" | "warning";
 interface Toast {
@@ -11,7 +9,7 @@ interface Toast {
 }
 interface ToastState {
     toasts: Toast[];
-    showToast: (message: string, type?: ToastType, durationOverride?: number) => void;
+    showToast: (message: string, type?: ToastType, durationOverride?: number) => string;
     removeToast: (id: string) => void;
     clearToasts: () => void;
 }
@@ -47,6 +45,12 @@ declare function createConfirmStore(): UseBoundStore<StoreApi<ConfirmState>>;
  */
 declare function useClickOutside<T extends HTMLElement>(ref: RefObject<T | null>, handler: () => void, enabled?: boolean): void;
 
+/**
+ * Reference-counted body scroll lock so nested modals restore `document.body.style.overflow`
+ * accurately even if they close out of order.
+ */
+declare function lockBodyScroll(): () => void;
+
 interface ApiClientOptions {
     /** Base URL prefix for all requests (default: "/api") */
     baseUrl?: string;
@@ -60,6 +64,8 @@ interface ApiClientOptions {
     retries?: number;
     /** Base delay in milliseconds between retries using exponential backoff (default: 1000) */
     retryDelay?: number;
+    /** Maximum delay cap in milliseconds including Retry-After headers (default: 30000) */
+    maxRetryDelay?: number;
 }
 interface ApiRequestOptions {
     headers?: Record<string, string>;
@@ -80,18 +86,19 @@ declare class ApiClient {
     private credentials;
     private retries;
     private retryDelay;
+    private maxRetryDelay;
     constructor(options?: ApiClientOptions);
-    /** Build request headers without mutating caller objects. */
+    /** Build request headers case-insensitively without mutating caller objects. */
     private buildHeaders;
     /** Safely parse JSON response while tolerating 204/205, empty bodies, and lightweight test mocks. */
     private parseResponse;
     /** Handle non-ok response: fire unauthorized callback if 401, then throw ApiError with details. */
     private handleError;
-    /** Compose an AbortSignal from optional caller signal and timeout. */
+    /** Compose an AbortSignal from optional caller signal and timeout (with Safari <17.4 fallback). */
     private createSignal;
     /** Internal fetch wrapper with safe retry logic (idempotent methods only by default). */
     private fetchWithRetry;
-    /** Type guard distinguishing ApiRequestOptions from a plain headers record. */
+    /** Type guard distinguishing ApiRequestOptions from a plain string headers record. */
     private isRequestOptions;
     /** Normalize backward-compatible Record<string, string> or ApiRequestOptions parameter. */
     private normalizeOptions;
@@ -103,20 +110,24 @@ declare class ApiClient {
     upload<T>(path: string, formData: FormData, options?: ApiRequestOptions): Promise<T>;
 }
 
-type SkeletonProps = React__default.HTMLAttributes<HTMLDivElement>;
-declare const Skeleton: React__default.ForwardRefExoticComponent<SkeletonProps & React__default.RefAttributes<HTMLDivElement>>;
+type SkeletonProps = React.HTMLAttributes<HTMLDivElement>;
+declare const Skeleton: React.ForwardRefExoticComponent<SkeletonProps & React.RefAttributes<HTMLDivElement>>;
 
 interface ModalProps {
     isOpen: boolean;
     onClose: () => void;
     title?: string;
+    /** Accessible label used when `title` is omitted */
+    ariaLabel?: string;
+    /** Localized accessible label for the close button (default: "Close") */
+    closeLabel?: string;
     children: React.ReactNode;
     /** Override dialog panel classes */
     className?: string;
     /** Override close-button classes */
     closeButtonClassName?: string;
 }
-declare function Modal({ isOpen, onClose, title, children, className, closeButtonClassName, }: ModalProps): React$1.ReactPortal | null;
+declare function Modal({ isOpen, onClose, title, ariaLabel, closeLabel, children, className, closeButtonClassName, }: ModalProps): React.ReactElement | null;
 
 interface PaginationProps {
     currentPage: number;
@@ -128,30 +139,38 @@ interface PaginationProps {
     buttonClassName?: string;
     /** Override active page button classes */
     activeButtonClassName?: string;
+    /** Optional localized nav aria-label */
+    ariaLabel?: string;
+    /** Optional localized previous-page aria-label */
+    prevLabel?: string;
+    /** Optional localized next-page aria-label */
+    nextLabel?: string;
 }
 /**
- * Build the visible page list with ellipsis markers.
+ * Build the visible page list with ellipsis markers in O(delta) time.
  * Pure logic — exported for testing.
  */
 declare function buildPageList(currentPage: number, totalPages: number, delta?: number): (number | "...")[];
-declare function Pagination({ currentPage, totalPages, onPageChange, className, buttonClassName, activeButtonClassName, }: PaginationProps): react_jsx_runtime.JSX.Element | null;
+declare function Pagination({ currentPage, totalPages, onPageChange, className, buttonClassName, activeButtonClassName, ariaLabel, prevLabel, nextLabel, }: PaginationProps): React.ReactElement | null;
 
 interface ToastContainerProps {
     /** Current list of toasts (from your store) */
     toasts: Toast[];
     /** Remove callback (from your store) */
     removeToast: (id: string) => void;
+    /** Optional localized close button label (default: "Close") */
+    closeLabel?: string;
     /** Override outer container classes */
     className?: string;
     /** Override individual toast card classes */
     toastClassName?: string;
 }
-declare function ToastContainer({ toasts, removeToast, className, toastClassName, }: ToastContainerProps): react_jsx_runtime.JSX.Element;
+declare function ToastContainer({ toasts, removeToast, closeLabel, className, toastClassName, }: ToastContainerProps): React.ReactElement;
 
 interface ConfirmModalProps {
     isOpen: boolean;
     title: string;
-    message: React__default.ReactNode;
+    message: React.ReactNode;
     confirmLabel?: string;
     cancelLabel?: string;
     showCancel?: boolean;
@@ -160,7 +179,7 @@ interface ConfirmModalProps {
     variant?: "danger" | "warning" | "info";
     className?: string;
 }
-declare function ConfirmModal({ isOpen, title, message, confirmLabel, cancelLabel, showCancel, onConfirm, onCancel, variant, className, }: ConfirmModalProps): react_jsx_runtime.JSX.Element | null;
+declare function ConfirmModal({ isOpen, title, message, confirmLabel, cancelLabel, showCancel, onConfirm, onCancel, variant, className, }: ConfirmModalProps): React.ReactElement | null;
 
 interface LinkifiedTextProps {
     text: string;
@@ -170,21 +189,24 @@ interface LinkifiedTextProps {
 /**
  * Renders plain text with validated http/https URLs converted to clickable links.
  */
-declare function LinkifiedText({ text, linkClassName }: LinkifiedTextProps): react_jsx_runtime.JSX.Element | null;
+declare function LinkifiedText({ text, linkClassName, }: LinkifiedTextProps): React.ReactElement | null;
 
-type CheckboxProps = Omit<React__default.InputHTMLAttributes<HTMLInputElement>, "type">;
+type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type">;
 /**
  * Reusable checkbox component with custom styling and accessibility.
  */
-declare const Checkbox: React__default.ForwardRefExoticComponent<CheckboxProps & React__default.RefAttributes<HTMLInputElement>>;
+declare const Checkbox: React.ForwardRefExoticComponent<CheckboxProps & React.RefAttributes<HTMLInputElement>>;
 
-type SelectProps = React__default.SelectHTMLAttributes<HTMLSelectElement>;
+interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
+    /** Override outer wrapper classes (e.g. width/margin constraints) */
+    wrapperClassName?: string;
+}
 /**
  * Reusable select component with custom styling and vertically centered Chevron icon.
  */
-declare const Select: React__default.ForwardRefExoticComponent<SelectProps & React__default.RefAttributes<HTMLSelectElement>>;
+declare const Select: React.ForwardRefExoticComponent<SelectProps & React.RefAttributes<HTMLSelectElement>>;
 
-interface ToggleSwitchProps extends Omit<React__default.ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> {
+interface ToggleSwitchProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> {
     checked: boolean;
     onToggle: () => void;
     label?: string;
@@ -195,10 +217,10 @@ interface ToggleSwitchProps extends Omit<React__default.ButtonHTMLAttributes<HTM
  * - sm: h-5 w-9 track, h-4 w-4 thumb
  * - md: h-6 w-11 track, h-5 w-5 thumb (default)
  */
-declare const ToggleSwitch: React__default.ForwardRefExoticComponent<ToggleSwitchProps & React__default.RefAttributes<HTMLButtonElement>>;
+declare const ToggleSwitch: React.ForwardRefExoticComponent<ToggleSwitchProps & React.RefAttributes<HTMLButtonElement>>;
 
-interface LazyImageProps extends React__default.ImgHTMLAttributes<HTMLImageElement> {
-    fallback?: React__default.ReactNode;
+interface LazyImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
+    fallback?: React.ReactNode;
     objectFit?: "cover" | "contain" | "contain-mobile";
     priority?: boolean;
     rootMargin?: string;
@@ -206,7 +228,7 @@ interface LazyImageProps extends React__default.ImgHTMLAttributes<HTMLImageEleme
 /**
  * Image component with intersection observer lazy loading and LCP optimization.
  */
-declare function LazyImage({ src, alt, className, fallback, objectFit, priority, rootMargin, srcSet, sizes, style, onLoad, onError, ...props }: LazyImageProps): react_jsx_runtime.JSX.Element;
+declare function LazyImage({ src, alt, className, fallback, objectFit, priority, rootMargin, srcSet, sizes, style, onLoad, onError, ...props }: LazyImageProps): React.ReactElement;
 
 interface ErrorBoundaryProps {
     children: ReactNode;
@@ -214,6 +236,10 @@ interface ErrorBoundaryProps {
     fallback?: ReactNode | ((error: Error, reset: () => void) => ReactNode);
     /** Optional error callback (e.g., logging/telemetry) */
     onError?: (error: Error, info: ErrorInfo) => void;
+    /** Optional callback fired when the boundary resets */
+    onReset?: () => void;
+    /** Automatically reset error state whenever any value in this array changes (e.g. route pathname) */
+    resetKeys?: readonly unknown[];
     /** Localized labels for the default fallback UI */
     title?: string;
     description?: string;
@@ -229,34 +255,35 @@ interface ErrorBoundaryState {
  */
 declare class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
     state: ErrorBoundaryState;
-    static getDerivedStateFromError(error: Error): ErrorBoundaryState;
+    static getDerivedStateFromError(error: unknown): ErrorBoundaryState;
     componentDidCatch(error: Error, info: ErrorInfo): void;
+    componentDidUpdate(prevProps: ErrorBoundaryProps): void;
     private handleReset;
     render(): ReactNode;
 }
 
-interface ButtonProps extends React__default.ButtonHTMLAttributes<HTMLButtonElement> {
+interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
     variant?: "default" | "primary" | "secondary" | "outline" | "ghost" | "danger" | "destructive" | "link";
     size?: "xs" | "sm" | "default" | "md" | "lg" | "icon";
     asChild?: boolean;
 }
-declare const Button: React__default.ForwardRefExoticComponent<ButtonProps & React__default.RefAttributes<HTMLButtonElement>>;
+declare const Button: React.ForwardRefExoticComponent<ButtonProps & React.RefAttributes<HTMLButtonElement>>;
 
-declare const Card: React__default.ForwardRefExoticComponent<React__default.HTMLAttributes<HTMLDivElement> & React__default.RefAttributes<HTMLDivElement>>;
-declare const CardHeader: React__default.ForwardRefExoticComponent<React__default.HTMLAttributes<HTMLDivElement> & React__default.RefAttributes<HTMLDivElement>>;
-declare const CardTitle: React__default.ForwardRefExoticComponent<React__default.HTMLAttributes<HTMLHeadingElement> & React__default.RefAttributes<HTMLHeadingElement>>;
-declare const CardContent: React__default.ForwardRefExoticComponent<React__default.HTMLAttributes<HTMLDivElement> & React__default.RefAttributes<HTMLDivElement>>;
-declare const CardFooter: React__default.ForwardRefExoticComponent<React__default.HTMLAttributes<HTMLDivElement> & React__default.RefAttributes<HTMLDivElement>>;
+declare const Card: React.ForwardRefExoticComponent<React.HTMLAttributes<HTMLDivElement> & React.RefAttributes<HTMLDivElement>>;
+declare const CardHeader: React.ForwardRefExoticComponent<React.HTMLAttributes<HTMLDivElement> & React.RefAttributes<HTMLDivElement>>;
+declare const CardTitle: React.ForwardRefExoticComponent<React.HTMLAttributes<HTMLHeadingElement> & React.RefAttributes<HTMLHeadingElement>>;
+declare const CardContent: React.ForwardRefExoticComponent<React.HTMLAttributes<HTMLDivElement> & React.RefAttributes<HTMLDivElement>>;
+declare const CardFooter: React.ForwardRefExoticComponent<React.HTMLAttributes<HTMLDivElement> & React.RefAttributes<HTMLDivElement>>;
 
-type InputProps = React__default.InputHTMLAttributes<HTMLInputElement>;
-declare const Input: React__default.ForwardRefExoticComponent<InputProps & React__default.RefAttributes<HTMLInputElement>>;
+type InputProps = React.InputHTMLAttributes<HTMLInputElement>;
+declare const Input: React.ForwardRefExoticComponent<InputProps & React.RefAttributes<HTMLInputElement>>;
 
-type TextareaProps = React__default.TextareaHTMLAttributes<HTMLTextAreaElement>;
-declare const Textarea: React__default.ForwardRefExoticComponent<TextareaProps & React__default.RefAttributes<HTMLTextAreaElement>>;
+type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement>;
+declare const Textarea: React.ForwardRefExoticComponent<TextareaProps & React.RefAttributes<HTMLTextAreaElement>>;
 
-interface BadgeProps extends React__default.HTMLAttributes<HTMLSpanElement> {
+interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
     variant?: "default" | "secondary" | "outline" | "destructive";
 }
-declare const Badge: React__default.ForwardRefExoticComponent<BadgeProps & React__default.RefAttributes<HTMLSpanElement>>;
+declare const Badge: React.ForwardRefExoticComponent<BadgeProps & React.RefAttributes<HTMLSpanElement>>;
 
-export { ApiClient, type ApiClientOptions, type ApiRequestOptions, Badge, type BadgeProps, Button, type ButtonProps, Card, CardContent, CardFooter, CardHeader, CardTitle, Checkbox, type CheckboxProps, ConfirmModal, type ConfirmModalProps, type ConfirmState, ErrorBoundary, type ErrorBoundaryProps, Input, type InputProps, LazyImage, type LazyImageProps, LinkifiedText, type LinkifiedTextProps, Modal, type ModalProps, Pagination, type PaginationProps, Select, type SelectProps, Skeleton, type SkeletonProps, Textarea, type TextareaProps, type Toast, ToastContainer, type ToastContainerProps, type ToastState, type ToastStoreOptions, type ToastType, ToggleSwitch, type ToggleSwitchProps, buildPageList, createConfirmStore, createToastStore, useClickOutside };
+export { ApiClient, type ApiClientOptions, type ApiRequestOptions, Badge, type BadgeProps, Button, type ButtonProps, Card, CardContent, CardFooter, CardHeader, CardTitle, Checkbox, type CheckboxProps, ConfirmModal, type ConfirmModalProps, type ConfirmState, ErrorBoundary, type ErrorBoundaryProps, Input, type InputProps, LazyImage, type LazyImageProps, LinkifiedText, type LinkifiedTextProps, Modal, type ModalProps, Pagination, type PaginationProps, Select, type SelectProps, Skeleton, type SkeletonProps, Textarea, type TextareaProps, type Toast, ToastContainer, type ToastContainerProps, type ToastState, type ToastStoreOptions, type ToastType, ToggleSwitch, type ToggleSwitchProps, buildPageList, createConfirmStore, createToastStore, lockBodyScroll, useClickOutside };

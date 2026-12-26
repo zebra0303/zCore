@@ -28,15 +28,16 @@ Client-side specific logic and React UI components.
 
 - **UI Components**: `Button`, `Card`, `Input`, `Textarea`, `Badge`, `Modal` (native `<dialog>` with StrictMode guard), `ToastContainer`, `Pagination`, `Skeleton`, `ConfirmModal` (portal, focus trap, Escape handling), `ErrorBoundary`, `LinkifiedText`, `Checkbox`, `Select`, `ToggleSwitch`, `LazyImage`.
 - **State Management**: Zustand store factories (`createToastStore`, `createConfirmStore`) for isolated instances.
-- **Hooks**: Common React hooks like `useClickOutside`.
-- **API Client**: `ApiClient` for centralized HTTP requests with `credentials`, `retry`, `timeout`, and consistent error parsing.
+- **Hooks & Browser Utilities**: Common React hooks (`useClickOutside`) and reference-counted `lockBodyScroll`.
+- **API Client**: `ApiClient` for centralized HTTP requests with `credentials`, case-insensitive headers, `retry`, `timeout`, and consistent error parsing.
 
 ### 3. Server (`@zebra/core/server`)
 
 Server-side specific utilities for Node.js environments (Express, Hono, etc.).
 
 - **Error Handling**: Standardized HTTP `AppError` hierarchy (`BadRequestError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `ConflictError`, `UnprocessableEntityError`, `TooManyRequestsError`, `InternalServerError`).
-- **Security & Networking**: `resolveJwtSecret` (enforces non-empty JWT secret in production with ephemeral dev fallback), `isPrivateOrReservedIp`, `assertSafeUrl`, and `safeFetch` (DNS + redirect-aware SSRF protection).
+- **Security & Networking**: `resolveJwtSecret` (production fail-fast + weak secret rejection), `isPrivateOrReservedIp` (canonical 128-bit IPv6 + RFC 6890 CIDR coverage), `assertSafeUrl`, and `safeFetch` (DNS-pinned anti-rebinding, cross-origin credential stripping, redirect validation).
+- **CORS, Slack & Rate Limiting**: `isCorsOriginAllowed` / `parseAllowedOrigins` / `createCorsDelegate` (scheme-aware same-origin + `trustProxy`), `isValidSlackWebhookUrl` / `sendSlackWebhook`, and `extractClientIp` / `createMemoryRateLimiter`.
 
 ## Installation
 
@@ -108,7 +109,7 @@ npm run format
 
 ### Test Coverage
 
-33 test suites covering 226 tests across shared utilities, UI components, error boundaries, stores, API client, JWT secret resolution, and SSRF protection.
+36 test suites covering 250 tests across shared utilities, UI components, error boundaries, stores, API client, JWT secret resolution, SSRF protection, CORS, Slack webhooks, and rate limiting.
 
 ## License
 

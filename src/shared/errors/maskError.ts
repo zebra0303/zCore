@@ -32,7 +32,8 @@ export const createMaskedError = (
   defaultMessage = "An unexpected error occurred.",
   options: MaskErrorOptions = {},
 ): ApiError | Error | DOMException => {
-  if (err instanceof ApiError) {
+  // Use cross-bundle brand check so ApiErrors thrown by @zebra/core/client ApiClient match reliably
+  if (ApiError.isApiError(err)) {
     if (options.maskServerErrors && err.status >= 500) {
       if (options.logger !== null) {
         (options.logger ?? defaultLogger)(err);

@@ -1,6 +1,6 @@
 # zCore Research Summary
 
-> Last updated: 2026-11-21 (`v0.2.0`)
+> Last updated: 2026-12-26 (`v0.3.0`)
 
 ## 1. 개요 (Overview)
 
@@ -14,7 +14,7 @@
 - **UI 라이브러리 (Client)**: React, Lucide-React
 - **상태 관리 보조**: Zustand (스토어 팩토리 패턴 활용)
 - **패키징**: `tsup` (ESM, CJS 듀얼 빌드 + `.d.ts` 지원, 사전 빌드 `dist/` 커밋 포함)
-- **테스트**: Vitest + Testing Library (**33 suites / 226 tests**)
+- **테스트**: Vitest + Testing Library (**36 suites / 250 tests**)
 
 ## 3. 디렉터리 및 아키텍처 구조
 
@@ -34,8 +34,8 @@
 Node.js (Express, Hono) 서버 환경에서 사용되는 로직입니다.
 
 - **에러 핸들링 (`src/server/errors.ts`)**: HTTP 상태 코드와 메시지를 포함하는 `AppError` 기반 클래스 및 `BadRequestError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `ConflictError`, `UnprocessableEntityError`, `TooManyRequestsError`, `InternalServerError` 등의 구체적인 에러 클래스를 제공합니다.
-- **JWT 시크릿 검증 (`src/server/jwtSecret.ts`)**: `resolveJwtSecret()`을 통해 프로덕션 환경에서 `JWT_SECRET` 미설정/취약 기본값 사용 시 즉시 실패하도록 강제하고, 개발/테스트 환경에서는 임시 키로 폴백합니다.
-- **SSRF 방어 (`src/server/ssrf.ts`)**: `isPrivateOrReservedIp`, `assertSafeUrl`, `safeFetch`를 제공하여 IPv4/IPv6/IPv4-mapped IPv6 사설·예약 대역 차단, DNS 해석 검증, 리다이렉트 호스트 재검증을 수행합니다.
+- **보안·네트워크 (`src/server/security.ts`)**: `resolveJwtSecret()` (프로덕션 시크릿 필수 + 취약 기본값 거부), `isPrivateOrReservedIp` (128비트 정규화 IPv6 + RFC 6890 CIDR), `assertSafeUrl`, `safeFetch` (DNS 핀닝, 크로스오리진 인증 헤더 제거, 리다이렉트 재검증).
+- **공통 서버 유틸 (`src/server/cors.ts`, `slack.ts`, `rateLimit.ts`)**: `isCorsOriginAllowed` / `createCorsDelegate`, `isValidSlackWebhookUrl` / `sendSlackWebhook`, `extractClientIp` / `createMemoryRateLimiter`.
 
 ### 3.3. Shared (`src/shared/`)
 
@@ -43,8 +43,8 @@ Node.js (Express, Hono) 서버 환경에서 사용되는 로직입니다.
 
 - **포맷팅 및 텍스트 (`src/shared/date/`, `src/shared/text/`)**: 시간 포맷(`formatDate`, `timeAgo`), 마크다운 변환(`stripMarkdown`, `readingTime`), 링크 치환(`linkify`), 슬러그 변환(`slug`) 등의 순수 함수.
 - **에러 및 마스킹 (`src/shared/errors/`)**: `ApiError`, `handleApiError`, `createMaskedError` (5xx 및 민감 에러 메시지 마스킹).
-- **난독화 (`src/shared/crypto/`)**: 클라이언트 스토리지용 `obfuscate` / `deobfuscate`.
-- **고유 식별자 (`src/shared/generateId.ts`)**: `uuid` 라이브러리를 활용한 `uuidv7` 시간 순 정렬 가능 ID 생성.
+- **난독화 (`src/shared/text/obfuscate.ts`)**: 클라이언트 스토리지용 `obfuscate` / `deobfuscate` (비민감 데이터 전용).
+- **고유 식별자 (`src/shared/generateId.ts`)**: `uuidv7` 라이브러리를 활용한 시간 순 정렬 가능 ID 생성.
 - **타입 정의 (`src/shared/types/api.ts`)**: `ApiResponse`, `PaginatedResponse`와 함께 프로젝트 간 주고받을 공통 인터페이스 규격 제공.
 - **유틸리티 (`src/shared/cn.ts`)**: Tailwind CSS 클래스 충돌 방지를 위한 `cn` 함수.
 

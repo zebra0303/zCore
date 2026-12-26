@@ -45,12 +45,14 @@ describe("ConfirmModal", () => {
 
   it("calls onCancel on Cancel click, backdrop click, and Escape key", () => {
     const onCancel = vi.fn();
-    const { getByText, getByRole } = render(<ConfirmModal {...defaultProps} onCancel={onCancel} />);
+    const { getByText, getByTestId } = render(
+      <ConfirmModal {...defaultProps} onCancel={onCancel} />,
+    );
 
     fireEvent.click(getByText("Cancel"));
     expect(onCancel).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(getByRole("dialog"));
+    fireEvent.click(getByTestId("confirm-modal-backdrop"));
     expect(onCancel).toHaveBeenCalledTimes(2);
 
     fireEvent.keyDown(document, { key: "Escape" });

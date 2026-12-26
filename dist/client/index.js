@@ -1,7 +1,16 @@
+import {
+  ApiError,
+  cn,
+  extractResponseError,
+  isAbortError,
+  parseLinkSegments
+} from "../chunk-DQWTV7AZ.js";
+
 // src/client/stores/createToastStore.ts
 import { create } from "zustand";
 function createToastStore(options = {}) {
-  const { duration = 3e3, maxToasts = 10 } = options;
+  const { duration = 3e3 } = options;
+  const maxToasts = Math.max(1, Math.floor(options.maxToasts ?? 10));
   const timers = /* @__PURE__ */ new Map();
   let counter = 0;
   return create((set) => ({
@@ -32,6 +41,7 @@ function createToastStore(options = {}) {
         }, effectiveDuration);
         timers.set(id, timer);
       }
+      return id;
     },
     removeToast: (id) => {
       const timer = timers.get(id);
@@ -92,7 +102,12 @@ function useClickOutside(ref, handler, enabled = true) {
   useEffect(() => {
     if (!enabled) return;
     const handleClickOutside = (e) => {
-      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const el = ref.current;
+      if (!el) return;
+      const path = typeof e.composedPath === "function" ? e.composedPath() : null;
+      if (path?.includes(el)) return;
+      if (e.target instanceof Node && !el.contains(e.target)) {
         handlerRef.current();
       }
     };
@@ -103,76 +118,37 @@ function useClickOutside(ref, handler, enabled = true) {
   }, [ref, enabled]);
 }
 
-// src/shared/errors/ApiError.ts
-var ApiError = class extends Error {
-  status;
-  details;
-  constructor(message, status, details) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.details = details;
+// src/client/lib/scrollLock.ts
+var lockCount = 0;
+var savedOverflow = null;
+function lockBodyScroll() {
+  if (typeof document === "undefined") {
+    return () => void 0;
   }
-};
-
-// src/shared/errors/handleApiError.ts
-async function extractResponseError(response, fallback) {
-  let parsed;
-  let rawText = "";
-  if (typeof response.text === "function") {
-    rawText = await response.text().catch(() => "");
-    if (!rawText) {
-      return { message: fallback };
-    }
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      const titleMatch = /<title>(.*?)<\/title>/i.exec(rawText);
-      if (titleMatch?.[1]?.trim()) {
-        return { message: titleMatch[1].trim() };
-      }
-      const trimmed = rawText.trim();
-      if (!trimmed.startsWith("<") && trimmed.length > 0 && trimmed.length < 200) {
-        return { message: trimmed };
-      }
-      return { message: fallback };
-    }
-  } else if (typeof response.json === "function") {
-    try {
-      parsed = await response.json();
-    } catch {
-      return { message: fallback };
-    }
-  } else {
-    return { message: fallback };
+  if (lockCount === 0) {
+    savedOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
   }
-  if (typeof parsed === "object" && parsed !== null) {
-    const obj = parsed;
-    if (typeof obj.error === "string" && obj.error.trim()) {
-      return { message: obj.error.trim(), details: parsed };
+  lockCount++;
+  let unlocked = false;
+  return () => {
+    if (unlocked) return;
+    unlocked = true;
+    lockCount = Math.max(0, lockCount - 1);
+    if (lockCount === 0) {
+      document.body.style.overflow = savedOverflow ?? "";
+      savedOverflow = null;
     }
-    if (typeof obj.error === "object" && obj.error !== null) {
-      const nested = obj.error;
-      if (typeof nested.message === "string" && nested.message.trim()) {
-        return { message: nested.message.trim(), details: parsed };
-      }
-    }
-    if (typeof obj.message === "string" && obj.message.trim()) {
-      return { message: obj.message.trim(), details: parsed };
-    }
-    return { message: fallback, details: parsed };
-  }
-  return { message: fallback };
+  };
 }
-
-// src/shared/errors/maskError.ts
-var isAbortError = (err) => typeof err === "object" && err !== null && "name" in err && err.name === "AbortError";
 
 // src/client/api/ApiClient.ts
 var IDEMPOTENT_METHODS = /* @__PURE__ */ new Set(["GET", "HEAD", "OPTIONS"]);
 function joinUrl(baseUrl, path) {
   if (!path) return baseUrl;
+  if (/^https?:\/\//i.test(path)) return path;
   const cleanBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+  if (path.startsWith("?")) return `${cleanBase}${path}`;
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   return `${cleanBase}${cleanPath}`;
 }
@@ -198,17 +174,22 @@ function abortableSleep(ms, signal) {
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
-function parseRetryAfterMs(header) {
+function parseRetryAfterMs(header, maxDelayMs) {
   if (!header) return null;
-  const seconds = Number(header);
+  const trimmed = header.trim();
+  if (!trimmed) return null;
+  const seconds = Number(trimmed);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return seconds * 1e3;
+    return Math.min(seconds * 1e3, maxDelayMs);
   }
-  const dateMs = Date.parse(header);
+  const dateMs = Date.parse(trimmed);
   if (!Number.isNaN(dateMs)) {
-    return Math.max(0, dateMs - Date.now());
+    return Math.min(Math.max(0, dateMs - Date.now()), maxDelayMs);
   }
   return null;
+}
+function setHeaderEntry(target, name, value) {
+  target.set(name.toLowerCase(), [name, value]);
 }
 var ApiClient = class {
   baseUrl;
@@ -217,6 +198,7 @@ var ApiClient = class {
   credentials;
   retries;
   retryDelay;
+  maxRetryDelay;
   constructor(options = {}) {
     this.baseUrl = options.baseUrl ?? "/api";
     this.getAuthHeaders = options.getAuthHeaders ?? (() => ({}));
@@ -225,17 +207,31 @@ var ApiClient = class {
     this.credentials = options.credentials ?? "include";
     this.retries = Math.max(0, options.retries ?? 0);
     this.retryDelay = Math.max(0, options.retryDelay ?? 1e3);
+    this.maxRetryDelay = Math.max(1e3, options.maxRetryDelay ?? 3e4);
   }
-  /** Build request headers without mutating caller objects. */
-  buildHeaders(contentType, extraHeaders) {
-    const headers = { ...this.getAuthHeaders() };
-    if (contentType) headers["Content-Type"] = contentType;
-    if (extraHeaders) {
-      Object.assign(headers, extraHeaders);
+  /** Build request headers case-insensitively without mutating caller objects. */
+  buildHeaders(contentType, extraHeaders, omitContentType = false) {
+    const entries = /* @__PURE__ */ new Map();
+    for (const [k, v] of Object.entries(this.getAuthHeaders())) {
+      setHeaderEntry(entries, k, v);
     }
-    const hasAccept = Object.keys(headers).some((k) => k.toLowerCase() === "accept");
-    if (!hasAccept) {
-      headers.Accept = "application/json";
+    if (contentType) {
+      setHeaderEntry(entries, "Content-Type", contentType);
+    }
+    if (extraHeaders) {
+      for (const [k, v] of Object.entries(extraHeaders)) {
+        setHeaderEntry(entries, k, v);
+      }
+    }
+    if (omitContentType) {
+      entries.delete("content-type");
+    }
+    if (!entries.has("accept")) {
+      setHeaderEntry(entries, "Accept", "application/json");
+    }
+    const headers = {};
+    for (const [originalName, value] of entries.values()) {
+      headers[originalName] = value;
     }
     return headers;
   }
@@ -250,29 +246,68 @@ var ApiClient = class {
       if (!text.trim()) {
         return void 0;
       }
-      return JSON.parse(text);
+      try {
+        return JSON.parse(text);
+      } catch (err) {
+        throw new ApiError("Invalid JSON response from server", res.status, void 0, {
+          cause: err
+        });
+      }
     }
     return res.json();
   }
   /** Handle non-ok response: fire unauthorized callback if 401, then throw ApiError with details. */
   async handleError(res, path) {
     if (res.status === 401) {
-      this.onUnauthorized(path);
+      try {
+        this.onUnauthorized(path);
+      } catch {
+      }
     }
     const fallback = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
     const { message, details } = await extractResponseError(res, fallback);
     throw new ApiError(message, res.status, details);
   }
-  /** Compose an AbortSignal from optional caller signal and timeout. */
+  /** Compose an AbortSignal from optional caller signal and timeout (with Safari <17.4 fallback). */
   createSignal(options) {
-    const signals = [];
-    if (options?.signal) signals.push(options.signal);
-    if (options?.timeout !== void 0 && options.timeout > 0) {
-      signals.push(AbortSignal.timeout(options.timeout));
+    const callerSignal = options?.signal;
+    const timeout = options?.timeout !== void 0 && options.timeout > 0 ? options.timeout : null;
+    if (!callerSignal && timeout === null) {
+      return { signal: void 0, cleanup: () => void 0 };
     }
-    if (signals.length === 0) return void 0;
-    if (signals.length === 1) return signals[0];
-    return AbortSignal.any(signals);
+    if (callerSignal && timeout === null) {
+      return { signal: callerSignal, cleanup: () => void 0 };
+    }
+    if (!callerSignal && timeout !== null && typeof AbortSignal.timeout === "function") {
+      return { signal: AbortSignal.timeout(timeout), cleanup: () => void 0 };
+    }
+    if (callerSignal && timeout !== null && typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
+      return {
+        signal: AbortSignal.any([callerSignal, AbortSignal.timeout(timeout)]),
+        cleanup: () => void 0
+      };
+    }
+    const controller = new AbortController();
+    const timer = timeout !== null ? setTimeout(() => {
+      controller.abort(new DOMException("Request timed out", "TimeoutError"));
+    }, timeout) : null;
+    const onCallerAbort = () => {
+      controller.abort(callerSignal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        onCallerAbort();
+      } else {
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        if (timer !== null) clearTimeout(timer);
+        callerSignal?.removeEventListener("abort", onCallerAbort);
+      }
+    };
   }
   /** Internal fetch wrapper with safe retry logic (idempotent methods only by default). */
   async fetchWithRetry(path, init, requestOptions) {
@@ -282,37 +317,54 @@ var ApiClient = class {
       0,
       requestOptions?.retries ?? (IDEMPOTENT_METHODS.has(method) ? this.retries : 0)
     );
-    const signal = this.createSignal(requestOptions);
-    let lastError;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        const res = await fetch(url, { ...init, signal });
-        if (!res.ok && (res.status >= 500 || res.status === 429) && attempt < maxRetries) {
-          const retryAfter = parseRetryAfterMs(res.headers.get("retry-after"));
-          const backoff = this.retryDelay * Math.pow(2, attempt);
-          const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
-          await abortableSleep(retryAfter ?? backoff + jitter, signal);
-          continue;
-        }
-        return res;
-      } catch (error) {
-        if (isAbortError(error) || signal?.aborted) {
-          throw error;
-        }
-        lastError = error;
-        if (attempt < maxRetries) {
-          const backoff = this.retryDelay * Math.pow(2, attempt);
-          const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
-          await abortableSleep(backoff + jitter, signal);
-          continue;
+    const { signal, cleanup } = this.createSignal(requestOptions);
+    try {
+      let lastError;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          const res = await fetch(url, { ...init, signal });
+          if (!res.ok && (res.status >= 500 || res.status === 429) && attempt < maxRetries) {
+            const retryAfterHeader = typeof res.headers?.get === "function" ? res.headers.get("retry-after") : null;
+            const retryAfter = parseRetryAfterMs(retryAfterHeader, this.maxRetryDelay);
+            await res.body?.cancel().catch(() => void 0);
+            const backoff = Math.min(this.retryDelay * Math.pow(2, attempt), this.maxRetryDelay);
+            const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
+            await abortableSleep(retryAfter ?? backoff + jitter, signal);
+            continue;
+          }
+          return res;
+        } catch (error) {
+          if (isAbortError(error) || signal?.aborted) {
+            throw error;
+          }
+          lastError = error;
+          if (attempt < maxRetries) {
+            const backoff = Math.min(this.retryDelay * Math.pow(2, attempt), this.maxRetryDelay);
+            const jitter = Math.floor(Math.random() * Math.min(250, backoff * 0.25));
+            await abortableSleep(backoff + jitter, signal);
+            continue;
+          }
         }
       }
+      throw lastError instanceof Error ? lastError : new Error("Request failed");
+    } finally {
+      cleanup();
     }
-    throw lastError instanceof Error ? lastError : new Error("Request failed");
   }
-  /** Type guard distinguishing ApiRequestOptions from a plain headers record. */
+  /** Type guard distinguishing ApiRequestOptions from a plain string headers record. */
   isRequestOptions(value) {
-    return "headers" in value || "signal" in value || "timeout" in value || "retries" in value;
+    const candidate = value;
+    const optionKeys = /* @__PURE__ */ new Set(["headers", "signal", "timeout", "retries"]);
+    const keys = Object.keys(candidate);
+    if (keys.length === 0) return false;
+    if (!keys.every((k) => optionKeys.has(k))) return false;
+    if ("headers" in candidate && (typeof candidate.headers !== "object" || candidate.headers === null)) {
+      return false;
+    }
+    if ("timeout" in candidate && typeof candidate.timeout !== "number") return false;
+    if ("retries" in candidate && typeof candidate.retries !== "number") return false;
+    if ("signal" in candidate && typeof candidate.signal !== "object") return false;
+    return true;
   }
   /** Normalize backward-compatible Record<string, string> or ApiRequestOptions parameter. */
   normalizeOptions(headersOrOptions) {
@@ -401,7 +453,7 @@ var ApiClient = class {
       path,
       {
         method: "POST",
-        headers: this.buildHeaders(void 0, options?.headers),
+        headers: this.buildHeaders(void 0, options?.headers, true),
         credentials: this.credentials,
         body: formData
       },
@@ -414,24 +466,16 @@ var ApiClient = class {
 
 // src/client/ui/Skeleton.tsx
 import React from "react";
-
-// src/shared/cn.ts
-import { clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
-function cn(...inputs) {
-  return twMerge(clsx(inputs));
-}
-
-// src/client/ui/Skeleton.tsx
 import { jsx } from "react/jsx-runtime";
 var Skeleton = React.forwardRef(
   ({ className, ...props }, ref) => {
+    const hasAccessibleSemantics = props["aria-label"] !== void 0 || props["aria-labelledby"] !== void 0 || props.role !== void 0;
     return /* @__PURE__ */ jsx(
       "div",
       {
         ref,
-        "aria-hidden": "true",
-        className: cn("bg-muted animate-pulse rounded-lg", className),
+        "aria-hidden": hasAccessibleSemantics ? void 0 : true,
+        className: cn("bg-muted animate-pulse rounded-lg motion-reduce:animate-none", className),
         ...props
       }
     );
@@ -448,26 +492,43 @@ function Modal({
   isOpen,
   onClose,
   title,
+  ariaLabel,
+  closeLabel = "Close",
   children,
   className,
   closeButtonClassName
 }) {
   const dialogRef = useRef2(null);
+  const pointerDownOnBackdropRef = useRef2(false);
+  const previousFocusRef = useRef2(null);
   const titleId = useId();
   useEffect2(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (isOpen && !dialog.open && typeof dialog.showModal === "function") {
+    if (!isOpen || !dialog) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const unlockScroll = lockBodyScroll();
+    if (!dialog.open && typeof dialog.showModal === "function") {
       dialog.showModal();
     }
     return () => {
+      unlockScroll();
       if (dialog.open && typeof dialog.close === "function") {
         dialog.close();
       }
+      previousFocusRef.current?.focus();
     };
   }, [isOpen]);
+  const handleCancel = (e) => {
+    e.preventDefault();
+    onClose();
+  };
+  const handlePointerDown = (e) => {
+    pointerDownOnBackdropRef.current = e.target === dialogRef.current;
+  };
   const handleBackdropClick = (e) => {
-    if (e.target === dialogRef.current) {
+    const startedOnBackdrop = pointerDownOnBackdropRef.current;
+    pointerDownOnBackdropRef.current = false;
+    if (startedOnBackdrop && e.target === dialogRef.current) {
       onClose();
     }
   };
@@ -478,26 +539,29 @@ function Modal({
       {
         ref: dialogRef,
         "aria-labelledby": title ? titleId : void 0,
+        "aria-label": !title ? ariaLabel ?? closeLabel : void 0,
         className: cn(
           "bg-card text-card-foreground border-border fixed inset-0 z-50 m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-sm rounded-2xl border p-0 shadow-2xl backdrop:bg-black/50 sm:w-full",
           className
         ),
-        onClose,
+        onCancel: handleCancel,
+        onPointerDown: handlePointerDown,
         onClick: handleBackdropClick,
         children: /* @__PURE__ */ jsxs("div", { className: "relative flex max-h-[85vh] flex-col gap-4 p-6", children: [
-          title && /* @__PURE__ */ jsx2("h2", { id: titleId, className: "pr-6 text-lg font-semibold", children: title }),
+          title && /* @__PURE__ */ jsx2("h2", { id: titleId, className: "pr-8 text-lg font-semibold", children: title }),
           /* @__PURE__ */ jsxs(
             "button",
             {
               type: "button",
               onClick: onClose,
               className: cn(
-                "focus-visible:ring-ring absolute top-4 right-4 rounded-md opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none",
+                // Enlarge hit target >= 28x28px (WCAG 2.5.8) and keep dark-mode focus ring offset clean
+                "focus-visible:ring-ring ring-offset-background absolute top-3 right-3 rounded-md p-1.5 opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none",
                 closeButtonClassName
               ),
               children: [
                 /* @__PURE__ */ jsx2(X, { className: "h-4 w-4", "aria-hidden": "true" }),
-                /* @__PURE__ */ jsx2("span", { className: "sr-only", children: "Close" })
+                /* @__PURE__ */ jsx2("span", { className: "sr-only", children: closeLabel })
               ]
             }
           ),
@@ -513,16 +577,24 @@ function Modal({
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { jsx as jsx3, jsxs as jsxs2 } from "react/jsx-runtime";
 function buildPageList(currentPage, totalPages, delta = 2) {
-  if (totalPages <= 0) return [];
-  const safeDelta = Math.max(0, delta);
-  const pages = [];
-  for (let i = 1; i <= totalPages; i++) {
-    if (i === 1 || i === totalPages || i >= currentPage - safeDelta && i <= currentPage + safeDelta) {
-      pages.push(i);
-    } else if (pages[pages.length - 1] !== "...") {
-      pages.push("...");
-    }
+  if (!Number.isFinite(totalPages) || totalPages <= 0) return [];
+  const total = Math.floor(totalPages);
+  const current = Number.isFinite(currentPage) ? Math.floor(currentPage) : 1;
+  const safeDelta = Number.isFinite(delta) ? Math.max(0, Math.floor(delta)) : 2;
+  if (total === 1) return [1];
+  const rangeStart = Math.max(2, current - safeDelta);
+  const rangeEnd = Math.min(total - 1, current + safeDelta);
+  const pages = [1];
+  if (rangeStart > 2) {
+    pages.push("...");
   }
+  for (let i = rangeStart; i <= rangeEnd; i++) {
+    pages.push(i);
+  }
+  if (rangeEnd < total - 1) {
+    pages.push("...");
+  }
+  pages.push(total);
   return pages;
 }
 var baseBtn = "focus-visible:ring-ring inline-flex h-9 w-9 items-center justify-center rounded-lg border text-sm transition-all focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
@@ -532,14 +604,17 @@ function Pagination({
   onPageChange,
   className,
   buttonClassName,
-  activeButtonClassName
+  activeButtonClassName,
+  ariaLabel,
+  prevLabel = "Previous page",
+  nextLabel = "Next page"
 }) {
-  if (totalPages <= 1) return null;
+  if (!Number.isFinite(totalPages) || totalPages <= 1) return null;
   const pages = buildPageList(currentPage, totalPages);
   return /* @__PURE__ */ jsxs2(
     "nav",
     {
-      "aria-label": `Pagination, page ${currentPage} of ${totalPages}`,
+      "aria-label": ariaLabel ?? `Pagination, page ${currentPage} of ${totalPages}`,
       className: cn("flex items-center justify-center gap-2", className),
       children: [
         /* @__PURE__ */ jsx3(
@@ -555,7 +630,7 @@ function Pagination({
             onClick: () => {
               onPageChange(Math.max(1, currentPage - 1));
             },
-            "aria-label": "Previous page",
+            "aria-label": prevLabel,
             children: /* @__PURE__ */ jsx3(ChevronLeft, { className: "h-4 w-4", "aria-hidden": "true" })
           }
         ),
@@ -604,7 +679,7 @@ function Pagination({
             onClick: () => {
               onPageChange(Math.min(totalPages, currentPage + 1));
             },
-            "aria-label": "Next page",
+            "aria-label": nextLabel,
             children: /* @__PURE__ */ jsx3(ChevronRight, { className: "h-4 w-4", "aria-hidden": "true" })
           }
         )
@@ -637,53 +712,56 @@ var iconColorMap = {
 function ToastContainer({
   toasts,
   removeToast,
+  closeLabel = "Close",
   className,
   toastClassName
 }) {
-  return /* @__PURE__ */ jsx4(
+  const errorToasts = toasts.filter((t) => t.type === "error");
+  const politeToasts = toasts.filter((t) => t.type !== "error");
+  const renderToast = (toast, role) => {
+    const Icon = iconMap[toast.type];
+    return /* @__PURE__ */ jsxs3(
+      "div",
+      {
+        className: cn(
+          "bg-card text-card-foreground pointer-events-auto flex w-full max-w-sm items-center gap-3 overflow-hidden rounded-lg border p-4 shadow-lg",
+          borderMap[toast.type],
+          toastClassName
+        ),
+        role,
+        children: [
+          /* @__PURE__ */ jsx4(Icon, { className: cn("h-5 w-5 shrink-0", iconColorMap[toast.type]), "aria-hidden": "true" }),
+          /* @__PURE__ */ jsx4("p", { className: "flex-1 text-sm font-medium", children: toast.message }),
+          /* @__PURE__ */ jsxs3(
+            "button",
+            {
+              type: "button",
+              className: "text-muted-foreground hover:text-foreground focus-visible:ring-ring shrink-0 rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none",
+              onClick: () => {
+                removeToast(toast.id);
+              },
+              children: [
+                /* @__PURE__ */ jsx4("span", { className: "sr-only", children: closeLabel }),
+                /* @__PURE__ */ jsx4(X2, { className: "h-4 w-4", "aria-hidden": "true" })
+              ]
+            }
+          )
+        ]
+      },
+      toast.id
+    );
+  };
+  return /* @__PURE__ */ jsxs3(
     "div",
     {
-      "aria-live": "polite",
-      "aria-atomic": "false",
       className: cn(
         "pointer-events-none fixed inset-0 z-[200] flex flex-col items-center justify-end gap-2 px-4 py-6 sm:items-end sm:justify-end",
         className
       ),
-      children: toasts.map((toast) => {
-        const Icon = iconMap[toast.type];
-        const isError = toast.type === "error";
-        return /* @__PURE__ */ jsxs3(
-          "div",
-          {
-            className: cn(
-              "bg-card text-card-foreground pointer-events-auto flex w-full max-w-sm items-center gap-3 overflow-hidden rounded-lg border p-4 shadow-lg",
-              borderMap[toast.type],
-              toastClassName
-            ),
-            role: isError ? "alert" : "status",
-            "aria-live": isError ? "assertive" : "polite",
-            children: [
-              /* @__PURE__ */ jsx4(Icon, { className: cn("h-5 w-5 shrink-0", iconColorMap[toast.type]), "aria-hidden": "true" }),
-              /* @__PURE__ */ jsx4("p", { className: "flex-1 text-sm font-medium", children: toast.message }),
-              /* @__PURE__ */ jsxs3(
-                "button",
-                {
-                  type: "button",
-                  className: "text-muted-foreground hover:text-foreground focus-visible:ring-ring shrink-0 rounded-md focus-visible:ring-2 focus-visible:outline-none",
-                  onClick: () => {
-                    removeToast(toast.id);
-                  },
-                  children: [
-                    /* @__PURE__ */ jsx4("span", { className: "sr-only", children: "Close" }),
-                    /* @__PURE__ */ jsx4(X2, { className: "h-4 w-4", "aria-hidden": "true" })
-                  ]
-                }
-              )
-            ]
-          },
-          toast.id
-        );
-      })
+      children: [
+        /* @__PURE__ */ jsx4("div", { "aria-live": "polite", "aria-atomic": "false", className: "contents", children: politeToasts.map((toast) => renderToast(toast, "status")) }),
+        /* @__PURE__ */ jsx4("div", { "aria-live": "assertive", "aria-atomic": "false", className: "contents", children: errorToasts.map((toast) => renderToast(toast, "alert")) })
+      ]
     }
   );
 }
@@ -691,13 +769,13 @@ function ToastContainer({
 // src/client/ui/ConfirmModal.tsx
 import { useEffect as useEffect3, useId as useId2, useRef as useRef3 } from "react";
 import { createPortal as createPortal2 } from "react-dom";
-import { AlertTriangle as AlertTriangle2 } from "lucide-react";
+import { AlertTriangle as AlertTriangle2, Info as Info2 } from "lucide-react";
 
 // src/client/ui/Button.tsx
-import React2 from "react";
+import React3 from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { jsx as jsx5 } from "react/jsx-runtime";
-var Button = React2.forwardRef(
+var Button = React3.forwardRef(
   ({ className, variant = "default", size = "default", asChild = false, ...props }, ref) => {
     const v = variant === "primary" ? "default" : variant === "danger" ? "destructive" : variant;
     const s = size === "md" ? "default" : size;
@@ -732,6 +810,7 @@ Button.displayName = "Button";
 
 // src/client/ui/ConfirmModal.tsx
 import { jsx as jsx6, jsxs as jsxs4 } from "react/jsx-runtime";
+var FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 function ConfirmModal({
   isOpen,
   title,
@@ -755,12 +834,9 @@ function ConfirmModal({
   useEffect3(() => {
     if (!isOpen || typeof document === "undefined") return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const focusable = panelRef.current?.querySelector(
-      'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    );
-    focusable?.focus();
+    const unlockScroll = lockBodyScroll();
+    const initialFocusable = panelRef.current?.querySelector(FOCUSABLE_SELECTOR);
+    initialFocusable?.focus();
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -769,17 +845,22 @@ function ConfirmModal({
       }
       if (e.key === "Tab" && panelRef.current) {
         const focusables = Array.from(
-          panelRef.current.querySelectorAll(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-          )
+          panelRef.current.querySelectorAll(FOCUSABLE_SELECTOR)
         );
         if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        const active = document.activeElement;
+        const insidePanel = active ? panelRef.current.contains(active) : false;
+        if (!active || !insidePanel || !focusables.includes(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+          return;
+        }
+        if (e.shiftKey && active === first) {
           e.preventDefault();
           last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && active === last) {
           e.preventDefault();
           first?.focus();
         }
@@ -788,34 +869,36 @@ function ConfirmModal({
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = prevOverflow;
+      unlockScroll();
       previousFocusRef.current?.focus();
     };
   }, [isOpen]);
   if (!isOpen) return null;
   const variantStyles = {
     danger: "text-destructive bg-destructive/10",
-    warning: "text-amber-600 bg-amber-500/10",
-    info: "text-blue-600 bg-blue-500/10"
+    warning: "text-amber-600 dark:text-amber-400 bg-amber-500/10",
+    info: "text-blue-600 dark:text-blue-400 bg-blue-500/10"
   };
   const buttonVariants = {
     danger: "destructive",
     warning: "default",
     info: "default"
   };
+  const VariantIcon = variant === "info" ? Info2 : AlertTriangle2;
   const content = /* @__PURE__ */ jsx6(
     "div",
     {
-      role: "dialog",
-      "aria-modal": "true",
-      "aria-labelledby": titleId,
-      "aria-describedby": descriptionId,
+      "data-testid": "confirm-modal-backdrop",
       className: "bg-background/80 fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm",
       onClick: onCancel,
       children: /* @__PURE__ */ jsx6(
         "div",
         {
           ref: panelRef,
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-labelledby": titleId,
+          "aria-describedby": descriptionId,
           className: cn(
             "bg-card text-card-foreground border-border w-full max-w-sm overflow-hidden rounded-xl border shadow-lg",
             className
@@ -825,7 +908,7 @@ function ConfirmModal({
           },
           children: /* @__PURE__ */ jsxs4("div", { className: "p-6", children: [
             /* @__PURE__ */ jsxs4("div", { className: "mb-4 flex items-center gap-3", children: [
-              /* @__PURE__ */ jsx6("div", { className: cn("rounded-full p-2", variantStyles[variant]), children: /* @__PURE__ */ jsx6(AlertTriangle2, { className: "h-5 w-5", "aria-hidden": "true" }) }),
+              /* @__PURE__ */ jsx6("div", { className: cn("rounded-full p-2", variantStyles[variant]), children: /* @__PURE__ */ jsx6(VariantIcon, { className: "h-5 w-5", "aria-hidden": "true" }) }),
               /* @__PURE__ */ jsx6("h3", { id: titleId, className: "text-lg font-semibold tracking-tight", children: title })
             ] }),
             /* @__PURE__ */ jsx6("div", { id: descriptionId, className: "text-muted-foreground mb-6 text-sm leading-relaxed", children: message }),
@@ -854,68 +937,12 @@ function ConfirmModal({
 }
 
 // src/client/ui/LinkifiedText.tsx
-import React4 from "react";
-
-// src/shared/text/linkify.ts
-var URL_SPLIT_REGEX = /(https?:\/\/[^\s]+)/;
-var TRAILING_PUNCTUATION_REGEX = /[.,!?;:'")\]}>]+$/;
-function isValidHttpUrl(candidate) {
-  try {
-    const parsed = new URL(candidate);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
-function trimTrailingPunctuation(raw) {
-  let url = raw;
-  let trailing = "";
-  while (TRAILING_PUNCTUATION_REGEX.test(url)) {
-    const lastChar = url.slice(-1);
-    if (lastChar === ")") {
-      const openCount = (url.match(/\(/g) ?? []).length;
-      const closeCount = (url.match(/\)/g) ?? []).length;
-      if (closeCount <= openCount) break;
-    }
-    trailing = lastChar + trailing;
-    url = url.slice(0, -1);
-  }
-  return { url, trailing };
-}
-function parseLinkSegments(text) {
-  if (!text) return [];
-  const parts = text.split(URL_SPLIT_REGEX);
-  const segments = [];
-  const pushPlain = (plain) => {
-    if (!plain) return;
-    const last = segments[segments.length - 1];
-    if (last && !last.isUrl) {
-      last.text += plain;
-    } else {
-      segments.push({ text: plain, isUrl: false });
-    }
-  };
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (!part) continue;
-    if (i % 2 === 1) {
-      const { url, trailing } = trimTrailingPunctuation(part);
-      if (isValidHttpUrl(url)) {
-        segments.push({ text: url, isUrl: true });
-        pushPlain(trailing);
-      } else {
-        pushPlain(part);
-      }
-    } else {
-      pushPlain(part);
-    }
-  }
-  return segments;
-}
-
-// src/client/ui/LinkifiedText.tsx
+import React5 from "react";
 import { Fragment, jsx as jsx7 } from "react/jsx-runtime";
-function LinkifiedText({ text, linkClassName }) {
+function LinkifiedText({
+  text,
+  linkClassName
+}) {
   if (!text) return null;
   const segments = parseLinkSegments(text);
   return /* @__PURE__ */ jsx7(Fragment, { children: segments.map(
@@ -935,15 +962,15 @@ function LinkifiedText({ text, linkClassName }) {
         children: seg.text
       },
       i
-    ) : /* @__PURE__ */ jsx7(React4.Fragment, { children: seg.text }, i)
+    ) : /* @__PURE__ */ jsx7(React5.Fragment, { children: seg.text }, i)
   ) });
 }
 
 // src/client/ui/Checkbox.tsx
-import React5 from "react";
+import React6 from "react";
 import { Check } from "lucide-react";
 import { jsx as jsx8, jsxs as jsxs5 } from "react/jsx-runtime";
-var Checkbox = React5.forwardRef(
+var Checkbox = React6.forwardRef(
   ({ className, ...props }, ref) => {
     return (
       // Use shrink-wrapped inline-flex span so the centered Check icon aligns to the 16x16 input
@@ -974,18 +1001,20 @@ var Checkbox = React5.forwardRef(
 Checkbox.displayName = "Checkbox";
 
 // src/client/ui/Select.tsx
-import React6 from "react";
+import React7 from "react";
 import { ChevronDown } from "lucide-react";
 import { jsx as jsx9, jsxs as jsxs6 } from "react/jsx-runtime";
-var Select = React6.forwardRef(
-  ({ className, children, ...props }, ref) => {
-    return /* @__PURE__ */ jsxs6("div", { className: "relative inline-block w-full", children: [
+var Select = React7.forwardRef(
+  ({ className, wrapperClassName, children, multiple, ...props }, ref) => {
+    return /* @__PURE__ */ jsxs6("div", { className: cn("relative inline-block w-full", wrapperClassName), children: [
       /* @__PURE__ */ jsx9(
         "select",
         {
+          multiple,
           className: cn(
-            // Reserve pr-9 on the right so long option labels never overlap the chevron icon
-            "border-input bg-background text-foreground focus-visible:ring-primary flex h-10 w-full appearance-none rounded-md border py-2 pr-9 pl-3 text-sm focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
+            // Reserve pr-9 on single selects so long option labels never overlap the chevron icon
+            "border-input bg-background text-foreground focus-visible:ring-primary flex h-10 w-full appearance-none rounded-md border py-2 pl-3 text-sm focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
+            multiple ? "h-auto pr-3" : "pr-9",
             className
           ),
           ref,
@@ -993,6 +1022,7 @@ var Select = React6.forwardRef(
           children
         }
       ),
+      !multiple && /* Vertically center chevron dynamically so custom select heights remain aligned */
       /* @__PURE__ */ jsx9(
         ChevronDown,
         {
@@ -1006,9 +1036,9 @@ var Select = React6.forwardRef(
 Select.displayName = "Select";
 
 // src/client/ui/ToggleSwitch.tsx
-import React7 from "react";
+import React8 from "react";
 import { jsx as jsx10 } from "react/jsx-runtime";
-var ToggleSwitch = React7.forwardRef(
+var ToggleSwitch = React8.forwardRef(
   ({ checked, onToggle, label, size = "md", className, ...props }, ref) => {
     const isMd = size === "md";
     return /* @__PURE__ */ jsx10(
@@ -1021,7 +1051,7 @@ var ToggleSwitch = React7.forwardRef(
         "aria-label": label,
         onClick: onToggle,
         className: cn(
-          "focus-visible:ring-primary relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
+          "focus-visible:ring-primary ring-offset-background relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
           checked ? "bg-primary" : "bg-gray-200 dark:bg-gray-700",
           isMd ? "h-6 w-11" : "h-5 w-9",
           className
@@ -1069,6 +1099,7 @@ function LazyImage({
   const isInView = priority || observedInView || typeof window !== "undefined" && typeof IntersectionObserver === "undefined";
   const isLoaded = loadedKey === srcKey;
   const hasError = errorKey === srcKey;
+  const isVisible = priority || isLoaded || hasError;
   const handleImgRef = useCallback(
     (img) => {
       if (img?.complete && img.naturalWidth > 0) {
@@ -1096,6 +1127,7 @@ function LazyImage({
     };
   }, [isInView, rootMargin]);
   if (hasError && fallback) return /* @__PURE__ */ jsx11(Fragment2, { children: fallback });
+  const priorityProps = priority ? { fetchPriority: "high" } : {};
   return /* @__PURE__ */ jsx11(
     "div",
     {
@@ -1110,14 +1142,15 @@ function LazyImage({
           srcSet,
           sizes,
           alt,
-          fetchPriority: priority ? "high" : "auto",
+          ...priorityProps,
           loading: priority ? "eager" : "lazy",
-          decoding: priority ? "sync" : "async",
+          decoding: "async",
           className: cn(
-            "block w-full transition-opacity duration-500",
+            "block w-full",
+            !priority && "transition-opacity duration-500 motion-reduce:transition-none",
             style?.aspectRatio ? "h-full" : "h-auto",
             objectFit === "contain" ? "object-contain" : objectFit === "contain-mobile" ? "object-contain md:object-cover" : "object-cover",
-            isLoaded ? "opacity-100" : "opacity-0"
+            isVisible ? "opacity-100" : "opacity-0"
           ),
           ...props,
           onLoad: (e) => {
@@ -1137,23 +1170,41 @@ function LazyImage({
 // src/client/ui/ErrorBoundary.tsx
 import { Component } from "react";
 import { jsx as jsx12, jsxs as jsxs7 } from "react/jsx-runtime";
+function areResetKeysDifferent(prev, next) {
+  if (prev === next) return false;
+  if (!prev || !next) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
 var ErrorBoundary = class extends Component {
   state = { hasError: false, error: null };
   static getDerivedStateFromError(error) {
-    return { hasError: true, error };
+    const message = typeof error === "string" && error ? error : typeof error === "number" || typeof error === "boolean" ? String(error) : "Unknown error";
+    const normalized = error instanceof Error ? error : new Error(message);
+    return { hasError: true, error: normalized };
   }
   componentDidCatch(error, info) {
     this.props.onError?.(error, info);
   }
+  componentDidUpdate(prevProps) {
+    if (this.state.hasError && areResetKeysDifferent(prevProps.resetKeys, this.props.resetKeys)) {
+      this.handleReset();
+    }
+  }
   handleReset = () => {
+    this.props.onReset?.();
     this.setState({ hasError: false, error: null });
   };
   render() {
-    if (this.state.hasError && this.state.error) {
+    if (this.state.hasError) {
+      const error = this.state.error ?? new Error("Unknown error");
       if (typeof this.props.fallback === "function") {
-        return this.props.fallback(this.state.error, this.handleReset);
+        return this.props.fallback(error, this.handleReset);
       }
-      if (this.props.fallback) {
+      if (this.props.fallback !== void 0) {
         return this.props.fallback;
       }
       return /* @__PURE__ */ jsx12(
@@ -1182,9 +1233,9 @@ var ErrorBoundary = class extends Component {
 };
 
 // src/client/ui/Card.tsx
-import React10 from "react";
+import React11 from "react";
 import { jsx as jsx13 } from "react/jsx-runtime";
-var Card = React10.forwardRef(
+var Card = React11.forwardRef(
   ({ className, ...props }, ref) => /* @__PURE__ */ jsx13(
     "div",
     {
@@ -1198,25 +1249,25 @@ var Card = React10.forwardRef(
   )
 );
 Card.displayName = "Card";
-var CardHeader = React10.forwardRef(
+var CardHeader = React11.forwardRef(
   ({ className, ...props }, ref) => /* @__PURE__ */ jsx13("div", { ref, className: cn("flex flex-col space-y-1.5 p-6", className), ...props })
 );
 CardHeader.displayName = "CardHeader";
-var CardTitle = React10.forwardRef(({ className, ...props }, ref) => /* @__PURE__ */ jsx13("h3", { ref, className: cn("leading-none font-semibold tracking-tight", className), ...props }));
+var CardTitle = React11.forwardRef(({ className, ...props }, ref) => /* @__PURE__ */ jsx13("h3", { ref, className: cn("leading-none font-semibold tracking-tight", className), ...props }));
 CardTitle.displayName = "CardTitle";
-var CardContent = React10.forwardRef(
+var CardContent = React11.forwardRef(
   ({ className, ...props }, ref) => /* @__PURE__ */ jsx13("div", { ref, className: cn("p-6 pt-0", className), ...props })
 );
 CardContent.displayName = "CardContent";
-var CardFooter = React10.forwardRef(
+var CardFooter = React11.forwardRef(
   ({ className, ...props }, ref) => /* @__PURE__ */ jsx13("div", { ref, className: cn("flex items-center p-6 pt-0", className), ...props })
 );
 CardFooter.displayName = "CardFooter";
 
 // src/client/ui/Input.tsx
-import React11 from "react";
+import React12 from "react";
 import { jsx as jsx14 } from "react/jsx-runtime";
-var Input = React11.forwardRef(
+var Input = React12.forwardRef(
   ({ className, type = "text", ...props }, ref) => {
     return /* @__PURE__ */ jsx14(
       "input",
@@ -1235,9 +1286,9 @@ var Input = React11.forwardRef(
 Input.displayName = "Input";
 
 // src/client/ui/Textarea.tsx
-import React12 from "react";
+import React13 from "react";
 import { jsx as jsx15 } from "react/jsx-runtime";
-var Textarea = React12.forwardRef(
+var Textarea = React13.forwardRef(
   ({ className, ...props }, ref) => {
     return /* @__PURE__ */ jsx15(
       "textarea",
@@ -1255,9 +1306,9 @@ var Textarea = React12.forwardRef(
 Textarea.displayName = "Textarea";
 
 // src/client/ui/Badge.tsx
-import React13 from "react";
+import React14 from "react";
 import { jsx as jsx16 } from "react/jsx-runtime";
-var Badge = React13.forwardRef(
+var Badge = React14.forwardRef(
   ({ className, variant = "default", ...props }, ref) => {
     return /* @__PURE__ */ jsx16(
       "span",
@@ -1305,6 +1356,7 @@ export {
   buildPageList,
   createConfirmStore,
   createToastStore,
+  lockBodyScroll,
   useClickOutside
 };
 //# sourceMappingURL=index.js.map

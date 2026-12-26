@@ -18,7 +18,14 @@ export function useClickOutside<T extends HTMLElement>(
   useEffect(() => {
     if (!enabled) return;
     const handleClickOutside = (e: PointerEvent) => {
-      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) {
+      // Ignore secondary mouse buttons (e.g. right-click context menu)
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const el = ref.current;
+      if (!el) return;
+      // Support Shadow DOM via composedPath when available
+      const path = typeof e.composedPath === "function" ? e.composedPath() : null;
+      if (path?.includes(el)) return;
+      if (e.target instanceof Node && !el.contains(e.target)) {
         handlerRef.current();
       }
     };

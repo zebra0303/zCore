@@ -4,7 +4,7 @@ import { cn } from "../../shared/cn.js";
 export interface LazyImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   fallback?: React.ReactNode;
   objectFit?: "cover" | "contain" | "contain-mobile";
-  priority?: boolean; // LCP optimization: skip lazy loading
+  priority?: boolean; // LCP optimization: skip lazy loading and fade-in delay
   rootMargin?: string;
 }
 
@@ -25,7 +25,7 @@ export function LazyImage({
   onLoad,
   onError,
   ...props
-}: LazyImageProps) {
+}: LazyImageProps): React.ReactElement {
   const srcKey = `${src ?? ""}|${srcSet ?? ""}`;
   // Track loaded/error state keyed by srcKey so changing src resets state without an effect
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -40,6 +40,9 @@ export function LazyImage({
     (typeof window !== "undefined" && typeof IntersectionObserver === "undefined");
   const isLoaded = loadedKey === srcKey;
   const hasError = errorKey === srcKey;
+  // Priority images render immediately at opacity-100 so LCP is never delayed by fade-in transitions;
+  // failed images without custom fallback also stay visible so native alt text remains readable.
+  const isVisible = priority || isLoaded || hasError;
 
   // Detect images already satisfied from browser cache before onLoad fires
   const handleImgRef = useCallback(
@@ -74,6 +77,9 @@ export function LazyImage({
 
   if (hasError && fallback) return <>{fallback}</>;
 
+  // Only pass fetchPriority when elevated so browsers use native default otherwise
+  const priorityProps = priority ? { fetchPriority: "high" as const } : {};
+
   return (
     <div
       ref={containerRef}
@@ -87,18 +93,19 @@ export function LazyImage({
           srcSet={srcSet}
           sizes={sizes}
           alt={alt}
-          fetchPriority={priority ? "high" : "auto"}
+          {...priorityProps}
           loading={priority ? "eager" : "lazy"}
-          decoding={priority ? "sync" : "async"}
+          decoding="async"
           className={cn(
-            "block w-full transition-opacity duration-500",
+            "block w-full",
+            !priority && "transition-opacity duration-500 motion-reduce:transition-none",
             style?.aspectRatio ? "h-full" : "h-auto",
             objectFit === "contain"
               ? "object-contain"
               : objectFit === "contain-mobile"
                 ? "object-contain md:object-cover"
                 : "object-cover",
-            isLoaded ? "opacity-100" : "opacity-0",
+            isVisible ? "opacity-100" : "opacity-0",
           )}
           {...props}
           // Compose consumer callbacks with internal state updates after spreading props

@@ -5,6 +5,7 @@ const LOCALE_MAP: Record<string, string> = {
 };
 
 const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_CACHE_SIZE = 50;
 const longFormatters = new Map<string, Intl.DateTimeFormat>();
 const shortFormatters = new Map<string, Intl.DateTimeFormat>();
 
@@ -13,9 +14,35 @@ export function resolveLocale(locale: string): string {
   return LOCALE_MAP[locale] ?? locale;
 }
 
+/** Bound module-level formatter cache size so arbitrary user locales cannot leak memory. */
+function getCachedDateFormatter(
+  cache: Map<string, Intl.DateTimeFormat>,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const existing = cache.get(locale);
+  if (existing) return existing;
+
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat(locale, options);
+  } catch {
+    // Fallback to en-US when an invalid BCP 47 tag is passed (e.g. "en_US")
+    formatter = new Intl.DateTimeFormat("en-US", options);
+  }
+  if (cache.size >= MAX_CACHE_SIZE) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(locale, formatter);
+  return formatter;
+}
+
 /**
  * Parse date inputs safely, constructing YYYY-MM-DD as local midnight to prevent
- * negative-UTC timezone off-by-one shifts.
+ * negative-UTC timezone off-by-one shifts and rejecting calendar rollovers (e.g. 2026-02-31).
  */
 export function parseDateSafely(input: string | number | Date): Date | null {
   if (input instanceof Date) {
@@ -27,8 +54,20 @@ export function parseDateSafely(input: string | number | Date): Date | null {
       const year = Number(match[1]);
       const month = Number(match[2]) - 1;
       const day = Number(match[3]);
-      const localDate = new Date(year, month, day);
-      return Number.isNaN(localDate.getTime()) ? null : localDate;
+      const localDate = new Date(0);
+      // Use setFullYear to preserve years < 100 without JS adding 1900
+      localDate.setFullYear(year, month, day);
+      localDate.setHours(0, 0, 0, 0);
+      // Reject calendar rollovers such as 2026-02-31 -> 2026-03-03
+      if (
+        Number.isNaN(localDate.getTime()) ||
+        localDate.getFullYear() !== year ||
+        localDate.getMonth() !== month ||
+        localDate.getDate() !== day
+      ) {
+        return null;
+      }
+      return localDate;
     }
   }
   const parsed = new Date(input);
@@ -46,15 +85,11 @@ export function formatDate(dateStr: string | number | Date, locale = "en"): stri
   if (!date) return "";
 
   const resolved = resolveLocale(locale);
-  let formatter = longFormatters.get(resolved);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(resolved, {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-    });
-    longFormatters.set(resolved, formatter);
-  }
+  const formatter = getCachedDateFormatter(longFormatters, resolved, {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
   return formatter.format(date);
 }
 
@@ -69,14 +104,10 @@ export function formatDateShort(dateStr: string | number | Date, locale = "en"):
   if (!date) return "";
 
   const resolved = resolveLocale(locale);
-  let formatter = shortFormatters.get(resolved);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(resolved, {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-    shortFormatters.set(resolved, formatter);
-  }
+  const formatter = getCachedDateFormatter(shortFormatters, resolved, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
   return formatter.format(date).replace(/\s/g, "");
 }

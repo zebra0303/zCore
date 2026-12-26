@@ -171,4 +171,45 @@ describe("ApiClient", () => {
     expect(opts.method).toBe("PATCH");
     expect(opts.body).toBe("false");
   });
+
+  it("deduplicates case-insensitive headers and strips content-type on upload", async () => {
+    mockFetch.mockReturnValue(okJson({ ok: true }));
+    const api = new ApiClient({ getAuthHeaders: () => ({ Authorization: "Bearer old" }) });
+    await api.post(
+      "/items",
+      { a: 1 },
+      { headers: { "content-type": "application/merge-patch+json", authorization: "Bearer new" } },
+    );
+    const [, opts] = mockFetch.mock.calls[0]!;
+    const reqHeaders = opts.headers as Record<string, string>;
+    expect(Object.keys(reqHeaders).filter((k) => k.toLowerCase() === "content-type")).toHaveLength(
+      1,
+    );
+    expect(Object.keys(reqHeaders).filter((k) => k.toLowerCase() === "authorization")).toHaveLength(
+      1,
+    );
+
+    mockFetch.mockReset();
+    mockFetch.mockReturnValue(okJson({ ok: true }));
+    const fd = new FormData();
+    await api.upload("/upload", fd, { headers: { "content-type": "multipart/form-data" } });
+    const [, uploadOpts] = mockFetch.mock.calls[0]!;
+    const uploadHeaders = uploadOpts.headers as Record<string, string>;
+    expect(Object.keys(uploadHeaders).some((k) => k.toLowerCase() === "content-type")).toBe(false);
+  });
+
+  it("retries 429 respecting Retry-After header and wraps invalid JSON 200 as ApiError", async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response("rate limited", { status: 429, headers: { "retry-after": "0" } }),
+      )
+      .mockReturnValueOnce(okJson({ ok: true }));
+    const api = new ApiClient({ retries: 1, retryDelay: 5 });
+    expect(await api.get("/limited")).toEqual({ ok: true });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(new Response("<html>not json</html>", { status: 200 }));
+    await expect(api.get("/html")).rejects.toThrow("Invalid JSON response from server");
+  });
 });

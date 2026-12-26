@@ -11,7 +11,10 @@ export interface LinkifiedTextProps {
 /**
  * Renders plain text with validated http/https URLs converted to clickable links.
  */
-export function LinkifiedText({ text, linkClassName }: LinkifiedTextProps) {
+export function LinkifiedText({
+  text,
+  linkClassName,
+}: LinkifiedTextProps): React.ReactElement | null {
   if (!text) return null;
 
   const segments = parseLinkSegments(text);

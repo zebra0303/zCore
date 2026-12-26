@@ -21,10 +21,19 @@ export async function extractResponseError(
     try {
       parsed = JSON.parse(rawText);
     } catch {
-      // Response body is not JSON; try HTML <title> or short plain text
-      const titleMatch = /<title>(.*?)<\/title>/i.exec(rawText);
-      if (titleMatch?.[1]?.trim()) {
-        return { message: titleMatch[1].trim() };
+      // Response body is not JSON; inspect bounded prefix without quadratic regex backtracking
+      const prefix = rawText.slice(0, 16_384);
+      const lower = prefix.toLowerCase();
+      const titleStart = lower.indexOf("<title");
+      if (titleStart !== -1) {
+        const tagClose = lower.indexOf(">", titleStart);
+        const titleEnd = tagClose !== -1 ? lower.indexOf("</title>", tagClose + 1) : -1;
+        if (tagClose !== -1 && titleEnd !== -1) {
+          const title = prefix.slice(tagClose + 1, titleEnd).trim();
+          if (title) {
+            return { message: title.slice(0, 500) };
+          }
+        }
       }
       const trimmed = rawText.trim();
       if (!trimmed.startsWith("<") && trimmed.length > 0 && trimmed.length < 200) {

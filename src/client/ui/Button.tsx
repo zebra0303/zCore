@@ -4,14 +4,7 @@ import { cn } from "../../shared/cn.js";
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?:
-    | "default"
-    | "primary"
-    | "secondary"
-    | "outline"
-    | "ghost"
-    | "danger"
-    | "destructive"
-    | "link";
+    "default" | "primary" | "secondary" | "outline" | "ghost" | "danger" | "destructive" | "link";
   size?: "xs" | "sm" | "default" | "md" | "lg" | "icon";
   asChild?: boolean;
 }

@@ -39,50 +39,57 @@ export class AppError extends Error {
 }
 
 export class BadRequestError extends AppError {
-  constructor(message = "Bad Request", details?: unknown) {
-    super(message, 400, "BAD_REQUEST", details);
+  constructor(message = "Bad Request", details?: unknown, options?: ErrorOptions) {
+    super(message, 400, "BAD_REQUEST", details, options);
     this.name = "BadRequestError";
   }
 }
 
 export class UnauthorizedError extends AppError {
-  constructor(message = "Unauthorized", details?: unknown) {
-    super(message, 401, "UNAUTHORIZED", details);
+  constructor(message = "Unauthorized", details?: unknown, options?: ErrorOptions) {
+    super(message, 401, "UNAUTHORIZED", details, options);
     this.name = "UnauthorizedError";
   }
 }
 
 export class ForbiddenError extends AppError {
-  constructor(message = "Forbidden", details?: unknown) {
-    super(message, 403, "FORBIDDEN", details);
+  constructor(message = "Forbidden", details?: unknown, options?: ErrorOptions) {
+    super(message, 403, "FORBIDDEN", details, options);
     this.name = "ForbiddenError";
   }
 }
 
 export class NotFoundError extends AppError {
-  constructor(message = "Not Found", details?: unknown) {
-    super(message, 404, "NOT_FOUND", details);
+  constructor(message = "Not Found", details?: unknown, options?: ErrorOptions) {
+    super(message, 404, "NOT_FOUND", details, options);
     this.name = "NotFoundError";
   }
 }
 
 export class ConflictError extends AppError {
-  constructor(message = "Conflict", details?: unknown) {
-    super(message, 409, "CONFLICT", details);
+  constructor(message = "Conflict", details?: unknown, options?: ErrorOptions) {
+    super(message, 409, "CONFLICT", details, options);
     this.name = "ConflictError";
   }
 }
 
 export class UnprocessableEntityError extends AppError {
-  constructor(message = "Unprocessable Entity", details?: unknown) {
-    super(message, 422, "UNPROCESSABLE_ENTITY", details);
+  constructor(message = "Unprocessable Entity", details?: unknown, options?: ErrorOptions) {
+    super(message, 422, "UNPROCESSABLE_ENTITY", details, options);
     this.name = "UnprocessableEntityError";
   }
 }
 
 export class TooManyRequestsError extends AppError {
-  constructor(message = "Too Many Requests", details?: unknown) {
-    super(message, 429, "TOO_MANY_REQUESTS", details);
+  constructor(message = "Too Many Requests", details?: unknown, options?: ErrorOptions) {
+    super(message, 429, "TOO_MANY_REQUESTS", details, options);
     this.name = "TooManyRequestsError";
+  }
+}
+
+export class InternalServerError extends AppError {
+  constructor(message = "Internal Server Error", details?: unknown, options?: ErrorOptions) {
+    super(message, 500, "INTERNAL_ERROR", details, options);
+    this.name = "InternalServerError";
   }
 }

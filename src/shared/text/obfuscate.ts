@@ -17,13 +17,19 @@ export const obfuscate = (data: string): string => {
 
 /**
  * Deobfuscates data previously obfuscated with `obfuscate`.
+ * Rejects malformed payloads whose shifted character codes underflow below 0.
  */
 export const deobfuscate = (obfuscated: string): string => {
   try {
     const decoded = atob(obfuscated);
     let result = "";
     for (let i = 0; i < decoded.length; i++) {
-      result += String.fromCharCode(decoded.charCodeAt(i) - 13);
+      const shifted = decoded.charCodeAt(i) - 13;
+      // Reject corrupted base64 payloads instead of wrapping negative char codes into Unicode garbage
+      if (shifted < 0 || shifted > 127) {
+        return "";
+      }
+      result += String.fromCharCode(shifted);
     }
     return decodeURIComponent(result);
   } catch {

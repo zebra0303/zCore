@@ -1,3 +1,4 @@
+import React from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../shared/cn.js";
 
@@ -11,10 +12,16 @@ export interface PaginationProps {
   buttonClassName?: string;
   /** Override active page button classes */
   activeButtonClassName?: string;
+  /** Optional localized nav aria-label */
+  ariaLabel?: string;
+  /** Optional localized previous-page aria-label */
+  prevLabel?: string;
+  /** Optional localized next-page aria-label */
+  nextLabel?: string;
 }
 
 /**
- * Build the visible page list with ellipsis markers.
+ * Build the visible page list with ellipsis markers in O(delta) time.
  * Pure logic — exported for testing.
  */
 export function buildPageList(
@@ -22,20 +29,27 @@ export function buildPageList(
   totalPages: number,
   delta = 2,
 ): (number | "...")[] {
-  if (totalPages <= 0) return [];
-  const safeDelta = Math.max(0, delta);
-  const pages: (number | "...")[] = [];
-  for (let i = 1; i <= totalPages; i++) {
-    if (
-      i === 1 ||
-      i === totalPages ||
-      (i >= currentPage - safeDelta && i <= currentPage + safeDelta)
-    ) {
-      pages.push(i);
-    } else if (pages[pages.length - 1] !== "...") {
-      pages.push("...");
-    }
+  if (!Number.isFinite(totalPages) || totalPages <= 0) return [];
+  const total = Math.floor(totalPages);
+  const current = Number.isFinite(currentPage) ? Math.floor(currentPage) : 1;
+  const safeDelta = Number.isFinite(delta) ? Math.max(0, Math.floor(delta)) : 2;
+
+  if (total === 1) return [1];
+
+  const rangeStart = Math.max(2, current - safeDelta);
+  const rangeEnd = Math.min(total - 1, current + safeDelta);
+  const pages: (number | "...")[] = [1];
+
+  if (rangeStart > 2) {
+    pages.push("...");
   }
+  for (let i = rangeStart; i <= rangeEnd; i++) {
+    pages.push(i);
+  }
+  if (rangeEnd < total - 1) {
+    pages.push("...");
+  }
+  pages.push(total);
   return pages;
 }
 
@@ -49,14 +63,17 @@ export function Pagination({
   className,
   buttonClassName,
   activeButtonClassName,
-}: PaginationProps) {
-  if (totalPages <= 1) return null;
+  ariaLabel,
+  prevLabel = "Previous page",
+  nextLabel = "Next page",
+}: PaginationProps): React.ReactElement | null {
+  if (!Number.isFinite(totalPages) || totalPages <= 1) return null;
 
   const pages = buildPageList(currentPage, totalPages);
 
   return (
     <nav
-      aria-label={`Pagination, page ${currentPage} of ${totalPages}`}
+      aria-label={ariaLabel ?? `Pagination, page ${currentPage} of ${totalPages}`}
       className={cn("flex items-center justify-center gap-2", className)}
     >
       <button
@@ -70,7 +87,7 @@ export function Pagination({
         onClick={() => {
           onPageChange(Math.max(1, currentPage - 1));
         }}
-        aria-label="Previous page"
+        aria-label={prevLabel}
       >
         <ChevronLeft className="h-4 w-4" aria-hidden="true" />
       </button>
@@ -121,7 +138,7 @@ export function Pagination({
         onClick={() => {
           onPageChange(Math.min(totalPages, currentPage + 1));
         }}
-        aria-label="Next page"
+        aria-label={nextLabel}
       >
         <ChevronRight className="h-4 w-4" aria-hidden="true" />
       </button>

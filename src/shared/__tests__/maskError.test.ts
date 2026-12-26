@@ -54,4 +54,13 @@ describe("createMaskedError", () => {
     expect(masked.message).toBe("Something went wrong");
     expect((masked as ApiError).status).toBe(500);
   });
+
+  it("recognizes cross-bundle ApiError objects carrying the @zebra/core/ApiError brand", () => {
+    const crossBundleErr = Object.assign(new Error("Cross-bundle 400"), {
+      [Symbol.for("@zebra/core/ApiError")]: true,
+      status: 400,
+    });
+    expect(ApiError.isApiError(crossBundleErr)).toBe(true);
+    expect(createMaskedError(crossBundleErr)).toBe(crossBundleErr);
+  });
 });

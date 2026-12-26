@@ -1,6 +1,28 @@
 import { parseDateSafely, resolveLocale } from "./formatDate.js";
 
+const MAX_CACHE_SIZE = 50;
 const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>();
+
+function getRelativeFormatter(locale: string): Intl.RelativeTimeFormat {
+  const existing = relativeFormatters.get(locale);
+  if (existing) return existing;
+
+  let rtf: Intl.RelativeTimeFormat;
+  try {
+    rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  } catch {
+    // Fallback to en-US when an invalid BCP 47 locale tag is supplied
+    rtf = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
+  }
+  if (relativeFormatters.size >= MAX_CACHE_SIZE) {
+    const oldestKey = relativeFormatters.keys().next().value;
+    if (oldestKey !== undefined) {
+      relativeFormatters.delete(oldestKey);
+    }
+  }
+  relativeFormatters.set(locale, rtf);
+  return rtf;
+}
 
 const DIVISIONS: { amount: number; name: Intl.RelativeTimeFormatUnit }[] = [
   { amount: 60, name: "seconds" },
@@ -24,11 +46,7 @@ export function timeAgo(dateStr: string | number | Date, locale = "en", now?: nu
   if (!date) return "";
 
   const resolved = resolveLocale(locale);
-  let rtf = relativeFormatters.get(resolved);
-  if (!rtf) {
-    rtf = new Intl.RelativeTimeFormat(resolved, { numeric: "auto" });
-    relativeFormatters.set(resolved, rtf);
-  }
+  const rtf = getRelativeFormatter(resolved);
 
   let duration = (date.getTime() - (now ?? Date.now())) / 1000;
 

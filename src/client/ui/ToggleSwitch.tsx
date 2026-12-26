@@ -29,7 +29,7 @@ export const ToggleSwitch = React.forwardRef<HTMLButtonElement, ToggleSwitchProp
         aria-label={label}
         onClick={onToggle}
         className={cn(
-          "focus-visible:ring-primary relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
+          "focus-visible:ring-primary ring-offset-background relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
           checked ? "bg-primary" : "bg-gray-200 dark:bg-gray-700",
           isMd ? "h-6 w-11" : "h-5 w-9",
           className,

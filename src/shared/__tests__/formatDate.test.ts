@@ -54,4 +54,10 @@ describe("formatDateShort", () => {
     expect(formatDate("not-a-date", "en")).toBe("");
     expect(formatDateShort("not-a-date", "ko")).toBe("");
   });
+
+  it("rejects calendar rollovers and handles invalid locale tags gracefully", () => {
+    expect(formatDate("2026-02-31", "en")).toBe("");
+    expect(formatDateShort("2026-02-30", "ko")).toBe("");
+    expect(formatDate("2026-03-09", "invalid_locale_tag")).toContain("2026");
+  });
 });

@@ -10,7 +10,7 @@ export interface Toast {
 
 export interface ToastState {
   toasts: Toast[];
-  showToast: (message: string, type?: ToastType, durationOverride?: number) => void;
+  showToast: (message: string, type?: ToastType, durationOverride?: number) => string;
   removeToast: (id: string) => void;
   clearToasts: () => void;
 }
@@ -29,7 +29,9 @@ export interface ToastStoreOptions {
 export function createToastStore(
   options: ToastStoreOptions = {},
 ): UseBoundStore<StoreApi<ToastState>> {
-  const { duration = 3000, maxToasts = 10 } = options;
+  const { duration = 3000 } = options;
+  // Clamp maxToasts >= 1 so newly created toasts are never immediately evicted with leaked timers
+  const maxToasts = Math.max(1, Math.floor(options.maxToasts ?? 10));
   // Track active auto-dismiss timers so manual removal cancels them cleanly
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let counter = 0;
@@ -64,6 +66,7 @@ export function createToastStore(
         }, effectiveDuration);
         timers.set(id, timer);
       }
+      return id;
     },
     removeToast: (id) => {
       const timer = timers.get(id);

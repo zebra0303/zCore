@@ -8,8 +8,9 @@ export {
 } from "./stores/createToastStore.js";
 export { createConfirmStore, type ConfirmState } from "./stores/createConfirmStore.js";
 
-// Hooks
+// Hooks & browser utilities
 export { useClickOutside } from "./hooks/useClickOutside.js";
+export { lockBodyScroll } from "./lib/scrollLock.js";
 
 // API Client
 export { ApiClient, type ApiClientOptions, type ApiRequestOptions } from "./api/ApiClient.js";
