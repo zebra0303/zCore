@@ -1,3 +1,5 @@
+"use client";
+
 // Stores (factory pattern — each project gets its own instance)
 export {
   createToastStore,
